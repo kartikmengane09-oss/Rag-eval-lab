@@ -1,0 +1,79 @@
+import 'reflect-metadata';
+import { SEED_CORPUS } from '../corpus';
+import { DatabaseService } from '../database/database.service';
+import { ChunkerService } from '../ingestion/chunker.service';
+import { IngestionService } from '../ingestion/ingestion.service';
+import { PdfParserService } from '../ingestion/pdf-parser.service';
+import { LlmService } from '../llm/llm.service';
+import { EmbeddingService } from '../retrieval/embedding.service';
+import { RerankerService } from '../retrieval/reranker.service';
+import { RetrievalService } from '../retrieval/retrieval.service';
+import { EvalService, EvalSplit } from './eval.service';
+
+async function main(): Promise<void> {
+  const splitArg = process.argv[2];
+  const split: EvalSplit = splitArg === 'tuning' || splitArg === 'all' ? splitArg : 'test';
+
+  const db = new DatabaseService();
+  const embedder = new EmbeddingService();
+  const chunker = new ChunkerService();
+  const pdfParser = new PdfParserService();
+  const ingestion = new IngestionService(db, chunker, pdfParser, embedder);
+  const reranker = new RerankerService();
+  const retrieval = new RetrievalService(db, embedder, reranker, ingestion);
+  const llm = new LlmService();
+  const evalService = new EvalService(retrieval, db, llm);
+
+  for (const d of SEED_CORPUS) {
+    await ingestion.ingestText({
+      id: d.id,
+      title: d.title,
+      filename: `${d.id}.md`,
+      mimeType: 'text/markdown',
+      content: d.text,
+      skipIfDuplicate: true,
+    });
+  }
+
+  const meta = evalService.getGoldenStats();
+  console.log(
+    `\nGolden set: ${meta.total} queries | splits: tuning=${meta.bySplit.tuning}, test=${meta.bySplit.test}`,
+  );
+  console.log('Categories:', JSON.stringify(meta.byCategory));
+  console.log(
+    `Embedding provider: ${embedder.getProviderInfo().provider} (${embedder.getProviderInfo().model})`,
+  );
+  console.log(
+    `Reranker provider: ${reranker.getProviderInfo().provider} (${reranker.getProviderInfo().model})`,
+  );
+  console.log(`LLM configured: ${llm.isConfigured()}\n`);
+
+  const summary = await evalService.runEvaluation({ split, save: false });
+  console.log(`=== Evaluation Results (split=${summary.split}, docs=${summary.corpusDocCount}) ===`);
+  console.table(
+    summary.results.map((r) => ({
+      method: r.method,
+      'recall@1': r.recall1,
+      'recall@3': r.recall3,
+      'recall@5': r.recall5,
+      mrr: r.mrr,
+      'nDCG@3': r.ndcg3,
+      'nDCG@5': r.ndcg5,
+      abstainAcc: r.abstentionAccuracy,
+      falseAbstain: r.falseAbstentionRate,
+      faithfulness: r.answerFaithfulness ?? 'N/A (no key)',
+      avgMs: r.avgLatencyMs,
+      p95Ms: r.p95LatencyMs,
+      costUsd: r.costPerQueryUsd,
+    })),
+  );
+
+  if (process.argv.includes('--json')) {
+    console.log('\nJSON_SUMMARY:' + JSON.stringify(summary));
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
