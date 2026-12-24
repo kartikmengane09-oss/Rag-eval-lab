@@ -8,12 +8,14 @@ import {
   Post,
   UploadedFile,
   UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { loadConfig } from '../common/config';
-import { UploadTextDto } from './dto/ingest.dto';
+import { UploadFileOptionsDto, UploadTextDto } from './dto/ingest.dto';
 import { IngestionService } from './ingestion.service';
+import { AdminKeyGuard } from '../common/admin-key.guard';
 
 interface UploadedFilePayload {
   buffer: Buffer;
@@ -21,11 +23,6 @@ interface UploadedFilePayload {
   mimetype: string;
 }
 
-interface UploadFileBodyOptions {
-  title?: string;
-  chunkSize?: number;
-  chunkOverlap?: number;
-}
 
 @Controller('api/documents')
 export class IngestionController {
@@ -42,6 +39,7 @@ export class IngestionController {
   }
 
   @Post()
+  @UseGuards(AdminKeyGuard)
   uploadJson(@Body() dto: UploadTextDto) {
     return this.ingestion.ingestText({
       id: dto.id,
@@ -54,6 +52,7 @@ export class IngestionController {
   }
 
   @Post('upload')
+  @UseGuards(AdminKeyGuard)
   @UseInterceptors(
     FileInterceptor('file', {
       storage: memoryStorage(),
@@ -62,7 +61,7 @@ export class IngestionController {
   )
   uploadFile(
     @UploadedFile() file: UploadedFilePayload | undefined,
-    @Body() options: UploadFileBodyOptions,
+    @Body() options: UploadFileOptionsDto,
   ) {
     if (!file) {
       throw new BadRequestException(
@@ -80,6 +79,7 @@ export class IngestionController {
   }
 
   @Delete(':id')
+  @UseGuards(AdminKeyGuard)
   remove(@Param('id') id: string) {
     return this.ingestion.deleteDocument(id);
   }

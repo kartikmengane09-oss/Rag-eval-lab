@@ -1,9 +1,11 @@
+import type { Answerability } from '@rag-eval/contracts';
 import { Injectable } from '@nestjs/common';
 import { ChunkRecord, DatabaseService } from '../database/database.service';
 import { IngestionService } from '../ingestion/ingestion.service';
 import { RETRIEVAL_METHODS, RetrievalMethod } from './dto/ask.dto';
 import { cosineSimilarity, EmbeddingService } from './embedding.service';
 import { RerankerService } from './reranker.service';
+import { RETRIEVAL_CONFIG_VERSION, RETRIEVAL_THRESHOLDS } from './retrieval.config';
 
 export interface SearchHit {
   id: string;
@@ -13,7 +15,13 @@ export interface SearchHit {
   score: number;
 }
 
-export interface SearchResult {
+export interface AnswerabilityDecision extends Answerability {
+  reasonCode: 'empty_query' | 'no_corpus' | 'low_word_coverage' | 'low_trigram_similarity' | 'accepted';
+  signals: { wordCoverage: number; trigramScore: number; bm25Score: number; topDocumentAgreement: boolean };
+  gateVersion: string;
+}
+
+export interface SearchResult extends AnswerabilityDecision {
   method: RetrievalMethod;
   hits: SearchHit[];
   latencyMs: number;
@@ -49,13 +57,7 @@ const trigrams = (s: string): string[] =>
 const countFreq = (xs: string[]): Map<string, number> =>
   xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>());
 
-export const DEFAULT_THRESHOLDS: Record<RetrievalMethod, number> = {
-  bm25: 1.5,
-  trigram: 0.14,
-  hybrid: 0.012,
-  embedding: 0.24,
-  reranked: 0.36,
-};
+export const DEFAULT_THRESHOLDS = RETRIEVAL_THRESHOLDS;
 
 @Injectable()
 export class RetrievalService {
@@ -64,6 +66,10 @@ export class RetrievalService {
   private gramDocFreq = new Map<string, number>();
   private avgLen = 1;
   private dirty = true;
+  private gateThresholds: { wordCoverage: number; trigram: number } = {
+    wordCoverage: RETRIEVAL_THRESHOLDS.answerabilityWordCoverage,
+    trigram: RETRIEVAL_THRESHOLDS.answerabilityTrigram,
+  };
 
   constructor(
     private readonly db: DatabaseService,
@@ -74,6 +80,10 @@ export class RetrievalService {
     ingestion.onIndexChanged(() => {
       this.dirty = true;
     });
+  }
+
+  setAnswerabilityThresholds(thresholds: { wordCoverage: number; trigram: number }): void {
+    this.gateThresholds = { ...thresholds };
   }
 
   invalidateIndex(): void {
@@ -87,6 +97,7 @@ export class RetrievalService {
       reranker: this.reranker.getProviderInfo(),
       storageMode: this.db.getMode(),
       thresholds: DEFAULT_THRESHOLDS,
+      configVersion: RETRIEVAL_CONFIG_VERSION,
     };
   }
 
@@ -157,6 +168,11 @@ export class RetrievalService {
     if (!q || this.entries.length === 0 || tokenize(q).length === 0) {
       return {
         method,
+        answerable: false,
+        reasonCode: !q ? 'empty_query' : this.entries.length === 0 ? 'no_corpus' : 'empty_query',
+        signals: { wordCoverage: 0, trigramScore: 0, bm25Score: 0, topDocumentAgreement: false },
+        gateVersion: RETRIEVAL_CONFIG_VERSION,
+        reason: !q ? 'The question is empty.' : this.entries.length === 0 ? 'The knowledge base has no indexed chunks.' : 'The question contains no searchable terms.',
         hits: [],
         latencyMs: +(performance.now() - start).toFixed(3),
         costUsd: 0,
@@ -169,20 +185,59 @@ export class RetrievalService {
     let hits: SearchHit[] = [];
 
     if (method === 'bm25') {
-      hits = this.rankScores(this.bm25Scores(q), minOverride ?? 0).slice(0, k);
+      hits = this.rankScores(this.bm25Scores(q), minOverride ?? DEFAULT_THRESHOLDS.bm25).slice(0, k);
     } else if (method === 'trigram') {
-      hits = this.rankScores(this.trigramScores(q), minOverride ?? 0.08).slice(0, k);
+      hits = this.rankScores(this.trigramScores(q), minOverride ?? DEFAULT_THRESHOLDS.trigram).slice(0, k);
     } else if (method === 'hybrid') {
-      const bList = this.rankScores(this.bm25Scores(q), 0);
-      const tList = this.rankScores(this.trigramScores(q), 0.08);
-      hits = this.rrfFuse([bList, tList], k);
-      if (minOverride !== undefined) hits = hits.filter((h) => h.score >= minOverride);
+      // Hybrid means lexical + character-level + dense retrieval, not BM25 + trigram alone.
+      // Apply thresholds in each channel's own score space before rank fusion. RRF scores
+      // are not probabilities and must not be used as cross-channel relevance confidence.
+      const [embeddingResult, pgDocuments] = await Promise.all([
+        this.embedder.embed(q),
+        this.db.getMode() === 'postgres-pgvector' ? this.db.listDocuments() : Promise.resolve([]),
+      ]);
+      costUsd = embeddingResult.costUsd;
+      provider = `${embeddingResult.provider}+bm25+trigram`;
+
+      const bList = this.rankScores(
+        this.bm25Scores(q),
+        DEFAULT_THRESHOLDS.bm25,
+      ).slice(0, 20);
+      const tList = this.rankScores(
+        this.trigramScores(q),
+        DEFAULT_THRESHOLDS.trigram,
+      ).slice(0, 20);
+
+      let denseList: SearchHit[];
+      if (this.db.getMode() === 'postgres-pgvector') {
+        const titleById = new Map(pgDocuments.map((document) => [document.id, document.title]));
+        const vectorHits = await this.db.vectorSearchPg(embeddingResult.vector, 20, embeddingResult.provider);
+        denseList = vectorHits
+          .filter((result) => result.score >= DEFAULT_THRESHOLDS.embedding)
+          .map((result) => ({
+            id: result.chunk.id,
+            documentId: result.chunk.documentId,
+            title: titleById.get(result.chunk.documentId) ?? result.chunk.documentId,
+            text: result.chunk.text,
+            score: +result.score.toFixed(6),
+          }));
+      } else {
+        const denseScores = this.entries.map((entry) =>
+          entry.chunk.metadata.embeddingProvider === embeddingResult.provider
+            ? cosineSimilarity(embeddingResult.vector, entry.localVec)
+            : 0,
+        );
+        denseList = this.rankScores(denseScores, DEFAULT_THRESHOLDS.embedding).slice(0, 20);
+      }
+
+      const channels = [bList, tList, denseList].filter((list) => list.length > 0);
+      hits = channels.length > 0 ? this.rrfFuse(channels, k) : [];
     } else if (method === 'embedding') {
       const emb = await this.embedder.embed(q);
       costUsd = emb.costUsd;
       provider = emb.provider;
       if (this.db.getMode() === 'postgres-pgvector') {
-        const pgHits = await this.db.vectorSearchPg(emb.vector, k * 2);
+        const pgHits = await this.db.vectorSearchPg(emb.vector, k * 2, emb.provider);
         const docs = await this.db.listDocuments();
         const titleMap = new Map(docs.map((d) => [d.id, d.title]));
         hits = pgHits
@@ -196,7 +251,11 @@ export class RetrievalService {
           .filter((h) => h.score >= (minOverride ?? DEFAULT_THRESHOLDS.embedding))
           .slice(0, k);
       } else {
-        const scores = this.entries.map((e) => cosineSimilarity(emb.vector, e.localVec));
+        const scores = this.entries.map((entry) =>
+          entry.chunk.metadata.embeddingProvider === emb.provider
+            ? cosineSimilarity(emb.vector, entry.localVec)
+            : 0,
+        );
         hits = this.rankScores(scores, minOverride ?? DEFAULT_THRESHOLDS.embedding).slice(0, k);
       }
     } else if (method === 'reranked') {
@@ -205,7 +264,11 @@ export class RetrievalService {
       const tList = this.rankScores(this.trigramScores(q), 0.08).slice(0, 15);
       const emb = await this.embedder.embed(q);
       costUsd += emb.costUsd;
-      const eScores = this.entries.map((e) => cosineSimilarity(emb.vector, e.localVec));
+      const eScores = this.entries.map((entry) =>
+        entry.chunk.metadata.embeddingProvider === emb.provider
+          ? cosineSimilarity(emb.vector, entry.localVec)
+          : 0,
+      );
       const eList = this.rankScores(eScores, DEFAULT_THRESHOLDS.embedding).slice(0, 15);
       const candidates = this.rrfFuse([bList, tList, eList], 12);
       const reranked = await this.reranker.rerank(
@@ -233,9 +296,17 @@ export class RetrievalService {
         }));
     }
 
+    const decision = this.evaluateAnswerability(q);
+    const answerable = decision.answerable && hits.length > 0;
     return {
       method,
-      hits,
+      ...decision,
+      answerable,
+      reason: answerable ? decision.reason : hits.length === 0
+        ? 'No retrieval method returned a candidate above its ranking threshold.'
+        : decision.reason,
+      reasonCode: answerable ? decision.reasonCode : decision.reasonCode === 'accepted' ? 'low_word_coverage' : decision.reasonCode,
+      hits: answerable ? hits : [],
       latencyMs: +(performance.now() - start).toFixed(3),
       costUsd: +costUsd.toFixed(6),
       provider,
@@ -247,6 +318,72 @@ export class RetrievalService {
    */
   async searchAllMethods(query: string, k = 3): Promise<SearchResult[]> {
     return Promise.all(RETRIEVAL_METHODS.map((m) => this.search(query, m, k)));
+  }
+
+  /**
+   * A small, explicit answerability gate. Ranking chooses order; this gate decides
+   * whether the best indexed evidence is sufficiently related to the question.
+   * Thresholds are intentionally centralized in retrieval.config.ts.
+   */
+  private evaluateAnswerability(query: string): AnswerabilityDecision {
+    const terms = [...new Set(tokenize(query))];
+    const emptySignals = { wordCoverage: 0, trigramScore: 0, bm25Score: 0, topDocumentAgreement: false };
+    if (terms.length === 0) {
+      return { answerable: false, reason: 'The question contains no searchable terms.', reasonCode: 'empty_query', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
+    }
+    if (this.entries.length === 0) {
+      return { answerable: false, reason: 'The knowledge base has no indexed chunks.', reasonCode: 'no_corpus', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
+    }
+
+    const bm25 = this.bm25Scores(query);
+    const trigram = this.trigramScores(query);
+    let bestIndex = 0;
+    for (let i = 1; i < this.entries.length; i++) {
+      if (trigram[i] > trigram[bestIndex]) bestIndex = i;
+    }
+    const bestText = `${this.entries[bestIndex].title} ${this.entries[bestIndex].chunk.text}`;
+    const corpusTerms = tokenize(bestText);
+    const rareTerms = terms.filter((term) => term.length >= 4);
+    const coverageTerms = rareTerms.length > 0 ? rareTerms : terms;
+    const matched = coverageTerms.filter((term) =>
+      corpusTerms.some((candidate) => candidate === term || (term.length >= 5 && this.editDistanceAtMostOne(term, candidate))),
+    ).length;
+    const wordCoverage = matched / Math.max(1, coverageTerms.length);
+    const signals = {
+      wordCoverage: +wordCoverage.toFixed(3),
+      trigramScore: +trigram[bestIndex].toFixed(3),
+      bm25Score: +bm25[bestIndex].toFixed(3),
+      topDocumentAgreement: false,
+    };
+
+    const enoughWords = wordCoverage >= this.gateThresholds.wordCoverage;
+    const enoughTrigrams = trigram[bestIndex] >= this.gateThresholds.trigram;
+    const answerable = enoughWords && enoughTrigrams;
+    const reasonCode = answerable ? 'accepted' : !enoughWords ? 'low_word_coverage' : 'low_trigram_similarity';
+    return {
+      answerable,
+      reasonCode,
+      reason: answerable
+        ? 'The top evidence passed the word-coverage and trigram answerability checks.'
+        : reasonCode === 'low_word_coverage'
+          ? 'Too few of the question’s key terms appear in the strongest candidate.'
+          : 'The strongest candidate is not sufficiently similar to the question.',
+      signals,
+      gateVersion: RETRIEVAL_CONFIG_VERSION,
+    };
+  }
+
+  private editDistanceAtMostOne(a: string, b: string): boolean {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, edits = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (b.length > a.length) j++;
+      else { i++; j++; }
+    }
+    return edits + (i < a.length || j < b.length ? 1 : 0) <= 1;
   }
 
   private bm25Scores(q: string): number[] {

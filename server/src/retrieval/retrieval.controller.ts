@@ -1,3 +1,4 @@
+import type { AskResponse } from '@rag-eval/contracts';
 import { Body, Controller, Get, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { LlmService } from '../llm/llm.service';
@@ -17,7 +18,7 @@ export class RetrievalController {
   }
 
   @Post('ask')
-  async ask(@Body() dto: AskDto) {
+  async ask(@Body() dto: AskDto): Promise<AskResponse> {
     const method = dto.method ?? 'hybrid';
     const k = dto.k ?? 3;
     const searchRes = await this.retrieval.search(dto.q, method, k);
@@ -26,9 +27,12 @@ export class RetrievalController {
       method,
       q: dto.q,
       hits: searchRes.hits,
+      answerable: searchRes.answerable,
+      reason: searchRes.reason,
       answer: llmRes.answer,
+      citations: llmRes.citations,
       mode: llmRes.mode,
-      abstained: llmRes.abstained,
+      abstained: !searchRes.answerable || llmRes.abstained,
       latencyMs: +(searchRes.latencyMs + llmRes.latencyMs).toFixed(2),
       retrievalLatencyMs: searchRes.latencyMs,
       llmLatencyMs: llmRes.latencyMs,
@@ -66,6 +70,8 @@ export class RetrievalController {
       sendEvent('hits', {
         method,
         hits: searchRes.hits,
+        answerable: searchRes.answerable,
+        reason: searchRes.reason,
         retrievalLatencyMs: searchRes.latencyMs,
         provider: searchRes.provider,
       });
@@ -77,7 +83,10 @@ export class RetrievalController {
       sendEvent('done', {
         answer: llmRes.answer,
         mode: llmRes.mode,
-        abstained: llmRes.abstained,
+        abstained: !searchRes.answerable || llmRes.abstained,
+        citations: llmRes.citations,
+        answerable: searchRes.answerable,
+        reason: searchRes.reason,
         latencyMs: +(searchRes.latencyMs + llmRes.latencyMs).toFixed(2),
         costUsd: +(searchRes.costUsd + llmRes.costUsd).toFixed(6),
         injectionWarnings: llmRes.injectionWarnings,

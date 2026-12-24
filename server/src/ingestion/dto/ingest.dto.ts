@@ -38,3 +38,10 @@ export class UploadTextDto extends ChunkOptionsDto {
   @MaxLength(500000)
   content!: string;
 }
+
+export class UploadFileOptionsDto extends ChunkOptionsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  title?: string;
+}

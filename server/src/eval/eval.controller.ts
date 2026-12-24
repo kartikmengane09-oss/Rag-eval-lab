@@ -23,7 +23,7 @@ export class EvalController {
 
   @Get()
   async getLatest(@Query('split') split?: string) {
-    const validSplit: EvalSplit = split === 'tuning' || split === 'all' ? split : 'test';
+    const validSplit: EvalSplit = split === 'tuning' || split === 'heldout' || split === 'all' ? split : 'test';
     const summary = await this.evalService.runEvaluation({ split: validSplit, save: false });
     return summary;
   }

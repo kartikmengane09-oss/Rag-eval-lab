@@ -1,0 +1,20 @@
+{
+  "name": "rag-eval-lab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A retrieval-augmented generation evaluation lab.",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix web install",
+    "build": "npm --prefix server run build && npm --prefix web run build",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix web run typecheck",
+    "test": "npm --prefix server test",
+    "verify": "npm run typecheck && npm test && npm run build",
+    "dev:server": "npm --prefix server run dev",
+    "dev:web": "npm --prefix web run dev",
+    "lockfiles": "npm --prefix server install --package-lock-only && npm --prefix web install --package-lock-only"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}

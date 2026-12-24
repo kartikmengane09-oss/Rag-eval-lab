@@ -206,6 +206,45 @@ export class IngestionService {
     };
   }
 
+  async reembedDocumentsIfProviderChanged(): Promise<number> {
+    const provider = this.embedder.getProviderInfo().provider;
+    const documents = await this.db.listDocuments();
+    const chunks = await this.db.listChunks();
+    let updated = 0;
+
+    for (const document of documents) {
+      const existing = chunks.filter((chunk) => chunk.documentId === document.id);
+      if (existing.length > 0 && existing.every((chunk) => chunk.metadata.embeddingProvider === provider)) continue;
+
+      const chunkSize = Number(document.metadata.chunkSize ?? loadConfig().defaultChunkSize);
+      const chunkOverlap = Number(document.metadata.chunkOverlap ?? loadConfig().defaultChunkOverlap);
+      const pieces = this.chunker.chunk(document.rawText, chunkSize, chunkOverlap);
+      const rebuilt: ChunkRecord[] = [];
+      for (const piece of pieces) {
+        const embedded = await this.embedder.embed(piece.text);
+        if (embedded.provider !== provider) {
+          throw new Error(`Embedding provider changed during re-indexing (${provider} -> ${embedded.provider}).`);
+        }
+        rebuilt.push({
+          id: pieces.length === 1 ? document.id : `${document.id}#c${piece.index}`,
+          documentId: document.id,
+          chunkIndex: piece.index,
+          text: piece.text,
+          charStart: piece.charStart,
+          charEnd: piece.charEnd,
+          embedding: embedded.vector,
+          metadata: { ...piece, title: document.title, embeddingProvider: provider, injectionFlagged: document.injectionFlagged },
+          createdAt: new Date().toISOString(),
+        });
+      }
+      await this.db.saveDocumentWithChunks(document, rebuilt);
+      updated++;
+    }
+
+    if (updated > 0) this.notifyIndexChanged();
+    return updated;
+  }
+
   async listDocuments() {
     const [docs, chunks] = await Promise.all([this.db.listDocuments(), this.db.listChunks()]);
     const counts = new Map<string, number>();

@@ -1,0 +1,20 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { EvalSummary } from '@rag-eval/contracts';
+import { request } from '../lib/api';
+import { Metric } from './common';
+
+const metric = (value: number | null) => value === null ? '—' : value.toFixed(3);
+
+export function EvaluationPanel({onError}:{onError:(s:string)=>void}) {
+  const [split,setSplit]=useState<'test'|'tuning'|'heldout'|'all'>('test'); const [summary,setSummary]=useState<EvalSummary|null>(null);
+  const [meta,setMeta]=useState<{total:number;bySplit:Record<string,number>;byCategory:Record<string,number>}|null>(null);
+  const [runs,setRuns]=useState<EvalSummary[]>([]); const [busy,setBusy]=useState(false);
+  const refresh=useCallback(async()=>{try{const [s,m,r]=await Promise.all([request<EvalSummary>(`/api/evals?split=${split}`),request<typeof meta>('/api/evals/meta'),request<EvalSummary[]>('/api/evals/runs')]);setSummary(s);setMeta(m);setRuns(r??[]);}catch(e){onError(e instanceof Error?e.message:'Could not load evaluation data');}},[split,onError]);
+  useEffect(()=>{void refresh();},[refresh]);
+  async function run(){onError('');setBusy(true);try{await request('/api/evals/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({split,label:`${split}-${new Date().toISOString()}`,includeFaithfulness:true})});await refresh();}catch(e){onError(e instanceof Error?e.message:'Evaluation failed');}finally{setBusy(false);}}
+  const best=useMemo(()=>summary && summary.results.length ? summary.results.reduce((a,b)=>(b.ndcg3 ?? -1)>(a.ndcg3 ?? -1)?b:a,summary.results[0]) : undefined,[summary]);
+  return <><section className="card"><div className="section-head"><div><h2>Retrieval evaluation</h2><p className="muted">Evaluate retrieval independently from answer generation.</p></div><div className="actions"><select value={split} onChange={e=>setSplit(e.target.value as typeof split)}><option value="test">Test split</option><option value="tuning">Tuning split</option><option value="heldout">Held-out set</option><option value="all">All queries</option></select><button className="primary" disabled={busy} onClick={()=>void run()}>{busy?'Running…':'Run & save snapshot'}</button></div></div>
+    {meta&&<div className="metrics-row"><Metric label="Golden queries" value={meta.total}/><Metric label="Tuning" value={meta.bySplit.tuning??0}/><Metric label="Test" value={meta.bySplit.test??0}/><Metric label="Held-out" value={meta.bySplit.heldout??0}/><Metric label="Categories" value={Object.keys(meta.byCategory).length}/></div>}
+    {summary&&<><p className="muted">Split: {summary.split} · Corpus documents: {summary.corpusDocCount}{best?` · Best nDCG@3: ${best.method} (${metric(best.ndcg3)})`:''}</p><div className="table-wrap"><table><thead><tr><th>Method</th><th>Provider</th><th>R@1</th><th>R@3</th><th>R@5</th><th>MRR</th><th>nDCG@3</th><th>nDCG@5</th><th>P@3</th><th>MAP@5</th><th>Hit@3</th><th>Abstain acc.</th><th>False abstain</th><th>Faithfulness</th><th>Avg ms</th><th>p95 ms</th></tr></thead><tbody>{summary.results.map(r=><tr key={r.method}><td><strong>{r.method}</strong></td><td>{r.provider}</td><td>{metric(r.recall1)}</td><td>{metric(r.recall3)}</td><td>{metric(r.recall5)}</td><td>{metric(r.mrr)}</td><td>{metric(r.ndcg3)}</td><td>{metric(r.ndcg5)}</td><td>{metric(r.precision3)}</td><td>{metric(r.map5)}</td><td>{metric(r.hitRate3)}</td><td>{metric(r.abstentionAccuracy)}</td><td>{metric(r.falseAbstentionRate)}</td><td>{r.answerFaithfulness===null?'N/A':r.answerFaithfulness.toFixed(3)}</td><td>{r.avgLatencyMs.toFixed(1)}</td><td>{r.p95LatencyMs.toFixed(1)}</td></tr>)}</tbody></table></div></>}
+    </section><section className="card"><h2>Saved evaluation runs</h2>{runs.length?runs.map(run=><div className="doc-item" key={run.id}><div><strong>{run.label}</strong><div className="muted mono">{run.split} · {new Date(run.createdAt).toLocaleString()}</div></div><span className="mono">{run.id.slice(0,10)}</span></div>):<p className="muted">No saved runs yet.</p>}</section></>;
+}

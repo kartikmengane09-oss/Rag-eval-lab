@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { loadConfig } from '../common/config';
 
 export interface EmbeddingProviderInfo {
@@ -76,7 +77,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 @Injectable()
 export class EmbeddingService {
   private readonly logger = new Logger(EmbeddingService.name);
-  private readonly cache = new Map<string, number[]>();
+  private readonly cache = new Map<string, { vector: number[]; provider: 'openai' | 'local-hashed' }>();
 
   getProviderInfo(): EmbeddingProviderInfo {
     const cfg = loadConfig();
@@ -98,19 +99,18 @@ export class EmbeddingService {
 
   async embed(text: string): Promise<EmbeddingResult> {
     const cfg = loadConfig();
-    const cacheKey = `${cfg.openaiApiKey ? 'oai' : 'loc'}:${cfg.embeddingDim}:${text.slice(0, 500)}`;
+    const normalizedInput = text.slice(0, 8000);
+    const inputHash = crypto.createHash('sha256').update(text).digest('hex');
+    const cacheKey = `${cfg.openaiApiKey ? 'oai' : 'loc'}:${cfg.embeddingModel}:${cfg.embeddingDim}:${inputHash}`;
     const cached = this.cache.get(cacheKey);
     if (cached) {
-      return {
-        vector: cached,
-        provider: cfg.openaiApiKey ? 'openai' : 'local-hashed',
-        costUsd: 0,
-      };
+      return { vector: cached.vector, provider: cached.provider, costUsd: 0 };
     }
 
     if (!cfg.openaiApiKey) {
       const vector = localHashedEmbed(text, cfg.embeddingDim);
-      this.cache.set(cacheKey, vector);
+      this.cache.set(cacheKey, { vector, provider: 'local-hashed' });
+      this.evictOldestCacheEntry();
       return { vector, provider: 'local-hashed', costUsd: 0 };
     }
 
@@ -144,13 +144,13 @@ export class EmbeddingService {
       const promptTokens = Number(data?.usage?.prompt_tokens ?? Math.ceil(text.length / 4));
       // text-embedding-3-small pricing: $0.02 / 1M tokens
       const costUsd = (promptTokens / 1_000_000) * 0.02;
-      this.cache.set(cacheKey, vector);
+      this.cache.set(cacheKey, { vector, provider: 'openai' });
+      this.evictOldestCacheEntry();
       return { vector, provider: 'openai', costUsd };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Embedding API failed (${msg}); falling back to local-hashed vector.`);
-      const vector = localHashedEmbed(text, cfg.embeddingDim);
-      return { vector, provider: 'local-hashed', costUsd: 0 };
+      this.logger.error(`Embedding provider failed: ${msg}`);
+      throw new BadGatewayException(`Embedding provider failed; no fallback vector was mixed into this index: ${msg}`);
     } finally {
       clearTimeout(timer);
     }
@@ -159,5 +159,12 @@ export class EmbeddingService {
   embedSyncLocal(text: string): number[] {
     const cfg = loadConfig();
     return localHashedEmbed(text, cfg.embeddingDim);
+  }
+
+  private evictOldestCacheEntry(): void {
+    const maxEntries = 1000;
+    if (this.cache.size <= maxEntries) return;
+    const oldestKey = this.cache.keys().next().value;
+    if (oldestKey) this.cache.delete(oldestKey);
   }
 }

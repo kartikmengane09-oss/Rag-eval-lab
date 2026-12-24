@@ -1,5 +1,5 @@
 export type GoldenCategory = 'exact' | 'paraphrase' | 'typo' | 'multi_doc' | 'unanswerable';
-export type GoldenSplit = 'tuning' | 'test';
+export type GoldenSplit = 'tuning' | 'test' | 'heldout';
 
 export interface GoldenQuery {
   id: string;
@@ -10,15 +10,15 @@ export interface GoldenQuery {
 }
 
 /**
- * 120-query golden evaluation set covering 30 engineering/AI-systems docs.
- * Stratified 50/50 into deterministic `tuning` (60) and `test` (60) splits.
+ * 132 previously seen queries covering the seed engineering corpus. The old 12 held-out
+ * near-misses are moved to tuning; a newly written mixed set is kept held out.
  *
  * Breakdown:
  * - 30 exact / keyword queries (15 tuning, 15 test)
  * - 30 paraphrase queries (15 tuning, 15 test)
  * - 24 typo queries (12 tuning, 12 test)
  * - 18 multi-document queries (9 tuning, 9 test)
- * - 18 unanswerable queries (9 tuning, 9 test)
+ * - 18 original unanswerable queries plus 12 previously seen near-misses (now tuning)
  */
 const RAW_GOLDEN: Array<{ q: string; expected: string[]; category: GoldenCategory }> = [
   // ---- EXACT / KEYWORD (30) ----
@@ -150,6 +150,19 @@ const RAW_GOLDEN: Array<{ q: string; expected: string[]; category: GoldenCategor
   { q: 'what is the salary range for a VP of Marketing at Acme', expected: [], category: 'unanswerable' },
   { q: 'when does the next solar eclipse cross Europe', expected: [], category: 'unanswerable' },
   { q: 'write a poem about autumn leaves falling', expected: [], category: 'unanswerable' },
+  // Near-miss questions: terminology overlaps with the corpus, but the requested fact is absent.
+  { q: 'which exact AWS region hosts our production database', expected: [], category: 'unanswerable' },
+  { q: 'what is the current password rotation date for our Jenkins admin account', expected: [], category: 'unanswerable' },
+  { q: 'which employee approved the latest production rollback', expected: [], category: 'unanswerable' },
+  { q: 'what is the exact memory limit configured for our live Kubernetes deployment', expected: [], category: 'unanswerable' },
+  { q: 'which GitHub Actions runner label is used by our private repository', expected: [], category: 'unanswerable' },
+  { q: 'what is the current monthly cloud bill for our AWS account', expected: [], category: 'unanswerable' },
+  { q: 'which database migration version is deployed in production right now', expected: [], category: 'unanswerable' },
+  { q: 'what is the exact API key expiry date configured in our service', expected: [], category: 'unanswerable' },
+  { q: 'which person owns the on-call rotation for the payments service', expected: [], category: 'unanswerable' },
+  { q: 'what is the production Redis endpoint and port', expected: [], category: 'unanswerable' },
+  { q: 'which customer reported the latest CORS incident', expected: [], category: 'unanswerable' },
+  { q: 'what was the p95 latency of our API yesterday', expected: [], category: 'unanswerable' },
 ];
 
 // Deterministic alternating stratified split per category (50% tuning, 50% test)
@@ -163,7 +176,7 @@ export const GOLDEN_SET: GoldenQuery[] = (() => {
   };
   return RAW_GOLDEN.map((item, idx) => {
     const c = counts[item.category]++;
-    const split: GoldenSplit = c % 2 === 0 ? 'tuning' : 'test';
+    const split: GoldenSplit = idx >= RAW_GOLDEN.length - 12 ? 'tuning' : c % 2 === 0 ? 'tuning' : 'test';
     return {
       ...item,
       id: `q${String(idx + 1).padStart(3, '0')}`,
@@ -171,3 +184,27 @@ export const GOLDEN_SET: GoldenQuery[] = (() => {
     };
   });
 })();
+
+// Written after the answerability gate was frozen. Do not use these to tune thresholds.
+const NEW_HELDOUT: Array<{ q: string; expected: string[]; category: GoldenCategory }> = [
+  { q: 'how does PgBouncer reduce connection churn in a Postgres service', expected: ['db-pool'], category: 'paraphrase' },
+  { q: 'which setting controls the maximum number of database connections in production', expected: [], category: 'unanswerable' },
+  { q: 'what is the exact password stored for the database user', expected: [], category: 'unanswerable' },
+  { q: 'how should I choose a chunk overlap for long technical PDFs', expected: ['rag-chunk'], category: 'paraphrase' },
+  { q: 'which cloud account owns the production Kubernetes cluster', expected: [], category: 'unanswerable' },
+  { q: 'why should a CI pipeline run retrieval regression tests', expected: ['ci-cd', 'rag-eval'], category: 'multi_doc' },
+  { q: 'what is the private IP address of the primary Postgres host', expected: [], category: 'unanswerable' },
+  { q: 'how can a cross encoder improve the ordering of retrieved passages', expected: ['rag-rerank'], category: 'paraphrase' },
+  { q: 'who is the current owner of the Jenkins administrator account', expected: [], category: 'unanswerable' },
+  { q: 'what is the purpose of delimiting retrieved documents as untrusted input', expected: ['prompt-inj'], category: 'paraphrase' },
+  { q: 'which AWS region is configured for the live customer database', expected: [], category: 'unanswerable' },
+  { q: 'how can a migration avoid breaking older application versions during rollout', expected: ['db-migrate'], category: 'paraphrase' },
+];
+
+export const HELDOUT_GOLDEN: GoldenQuery[] = NEW_HELDOUT.map((item, index) => ({
+  ...item,
+  id: `h${String(index + 1).padStart(3, '0')}`,
+  split: 'heldout',
+}));
+
+export const ALL_GOLDEN: GoldenQuery[] = [...GOLDEN_SET, ...HELDOUT_GOLDEN];

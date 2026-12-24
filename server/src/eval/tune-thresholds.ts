@@ -1,0 +1,73 @@
+import 'dotenv/config';
+import 'reflect-metadata';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { SEED_CORPUS } from '../corpus';
+import { DatabaseService } from '../database/database.service';
+import { ChunkerService } from '../ingestion/chunker.service';
+import { IngestionService } from '../ingestion/ingestion.service';
+import { PdfParserService } from '../ingestion/pdf-parser.service';
+import { EmbeddingService } from '../retrieval/embedding.service';
+import { RetrievalService } from '../retrieval/retrieval.service';
+import { RerankerService } from '../retrieval/reranker.service';
+import { GOLDEN_SET } from './golden';
+
+// Tune only the two deliberately selected gate signals. Never inspect test/heldout here.
+const WORD_COVERAGE = [0.2, 0.25, 0.3, 0.34, 0.4, 0.5, 0.6];
+const TRIGRAM = [0.05, 0.075, 0.1, 0.125, 0.15, 0.2];
+
+async function main(): Promise<void> {
+  const db = new DatabaseService();
+  const embedder = new EmbeddingService();
+  const ingestion = new IngestionService(db, new ChunkerService(), new PdfParserService(), embedder);
+  const retrieval = new RetrievalService(db, embedder, new RerankerService(), ingestion);
+  for (const document of SEED_CORPUS) {
+    await ingestion.ingestText({
+      id: document.id, title: document.title, filename: `${document.id}.md`,
+      mimeType: 'text/markdown', content: document.text, skipIfDuplicate: true,
+    });
+  }
+
+  const queries = GOLDEN_SET.filter((query) => query.split === 'tuning');
+  let best = { wordCoverage: WORD_COVERAGE[0], trigram: TRIGRAM[0], score: -1, correctRefusals: 0, falseRefusals: 0 };
+  for (const wordCoverage of WORD_COVERAGE) {
+    for (const trigram of TRIGRAM) {
+      retrieval.setAnswerabilityThresholds({ wordCoverage, trigram });
+      let truePositive = 0, falseNegative = 0, trueNegative = 0, falsePositive = 0;
+      for (const query of queries) {
+        const answerable = query.category !== 'unanswerable';
+        const result = await retrieval.search(query.q, 'hybrid', 5);
+        if (answerable && result.answerable) truePositive++;
+        else if (answerable) falseNegative++;
+        else if (!result.answerable) trueNegative++;
+        else falsePositive++;
+      }
+      const recall = truePositive / Math.max(1, truePositive + falseNegative);
+      const refusalAccuracy = trueNegative / Math.max(1, trueNegative + falsePositive);
+      const balanced = (recall + refusalAccuracy) / 2;
+      if (balanced > best.score) best = {
+        wordCoverage, trigram, score: balanced,
+        correctRefusals: trueNegative, falseRefusals: falseNegative,
+      };
+    }
+  }
+
+  const target = path.join(__dirname, '..', 'retrieval', 'retrieval.config.ts');
+  const output = `/** Generated from the tuning split only. Review before committing. */
+export const RETRIEVAL_THRESHOLDS = {
+  bm25: 1.5,
+  trigram: 0.14,
+  hybrid: 0,
+  embedding: 0.24,
+  reranked: 0.36,
+  answerabilityWordCoverage: ${best.wordCoverage},
+  answerabilityTrigram: ${best.trigram},
+} as const;
+
+export const RETRIEVAL_CONFIG_VERSION = 'tuned-${new Date().toISOString().slice(0, 10)}';
+`;
+  fs.writeFileSync(target, output);
+  console.log(JSON.stringify({ ...best, tuningQueries: queries.length }, null, 2));
+  console.log(`Updated ${target}. Run test and heldout evaluation without further tuning.`);
+}
+main().catch((error) => { console.error(error); process.exitCode = 1; });

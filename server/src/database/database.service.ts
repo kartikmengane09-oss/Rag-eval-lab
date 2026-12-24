@@ -59,9 +59,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     const config = loadConfig();
     if (!config.databaseUrl) {
-      this.logger.warn(
-        'DATABASE_URL not set; running with in-memory storage. Set DATABASE_URL to enable Postgres + pgvector.',
-      );
+      const message = 'DATABASE_URL is not set.';
+      if (config.requireDatabase) throw new Error(`${message} Persistent storage is required in this environment.`);
+      this.logger.warn(`${message} Running with in-memory storage for local development only.`);
       return;
     }
 
@@ -71,21 +71,48 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         connectionTimeoutMillis: 5000,
       });
       await pool.query('SELECT 1');
-      const schemaPath = path.join(__dirname, 'schema.sql');
-      if (fs.existsSync(schemaPath)) {
-        const sql = fs.readFileSync(schemaPath, 'utf8');
-        await pool.query(sql);
-      }
+      await this.runMigrations(pool);
       this.pool = pool;
       this.mode = 'postgres-pgvector';
       this.logger.log('Connected to PostgreSQL with pgvector.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.error(
-        `Failed to connect to Postgres (${msg}); falling back to in-memory storage.`,
-      );
+      this.logger.error(`Failed to connect to Postgres (${msg}).`);
       this.pool = null;
       this.mode = 'in-memory';
+      if (config.requireDatabase) {
+        throw new Error(`PostgreSQL is required but unavailable: ${msg}`);
+      }
+      this.logger.warn('Falling back to in-memory storage. Data will not persist across restarts.');
+    }
+  }
+
+  private async runMigrations(pool: Pool): Promise<void> {
+    const directory = path.join(__dirname, 'migrations');
+    await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    if (!fs.existsSync(directory)) throw new Error(`Migration directory not found: ${directory}`);
+
+    const files = fs.readdirSync(directory).filter((name) => name.endsWith('.sql')).sort();
+    for (const name of files) {
+      const existing = await pool.query('SELECT 1 FROM schema_migrations WHERE name = $1', [name]);
+      if (existing.rowCount) continue;
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(fs.readFileSync(path.join(directory, name), 'utf8'));
+        await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
+        await client.query('COMMIT');
+        this.logger.log(`Applied database migration: ${name}`);
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
     }
   }
 
@@ -219,16 +246,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return [...this.chunks.values()];
   }
 
-  async vectorSearchPg(embedding: number[], k: number): Promise<VectorSearchResult[]> {
+  async vectorSearchPg(embedding: number[], k: number, provider?: string): Promise<VectorSearchResult[]> {
     if (!this.pool) return [];
     const vecLiteral = `[${embedding.join(',')}]`;
     const { rows } = await this.pool.query(
       `SELECT *, 1 - (embedding <=> $1::vector) AS cosine_sim
        FROM chunks
        WHERE embedding IS NOT NULL
+         AND ($3::text IS NULL OR metadata->>'embeddingProvider' = $3)
        ORDER BY embedding <=> $1::vector
        LIMIT $2`,
-      [vecLiteral, k],
+      [vecLiteral, k, provider ?? null],
     );
     return rows.map((r) => ({
       chunk: this.mapChunkRow(r),

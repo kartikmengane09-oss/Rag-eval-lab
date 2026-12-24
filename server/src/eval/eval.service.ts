@@ -1,10 +1,12 @@
+import type { EvalSummary as SharedEvalSummary } from '@rag-eval/contracts';
 import { Injectable } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { DatabaseService, EvalRunRecord } from '../database/database.service';
 import { LlmService } from '../llm/llm.service';
 import { RETRIEVAL_METHODS, RetrievalMethod } from '../retrieval/dto/ask.dto';
 import { DEFAULT_THRESHOLDS, RetrievalService } from '../retrieval/retrieval.service';
-import { GOLDEN_SET, GoldenCategory, GoldenQuery, GoldenSplit } from './golden';
+import { RETRIEVAL_CONFIG_VERSION } from '../retrieval/retrieval.config';
+import { ALL_GOLDEN, GOLDEN_SET, GoldenCategory, GoldenQuery, GoldenSplit } from './golden';
 
 export type EvalSplit = GoldenSplit | 'all';
 
@@ -18,11 +20,14 @@ export interface EvalMiss {
 
 export interface CategoryMetrics {
   count: number;
-  recall1: number;
-  recall3: number;
-  recall5: number;
-  mrr: number;
-  ndcg3: number;
+  recall1: number | null;
+  recall3: number | null;
+  recall5: number | null;
+  mrr: number | null;
+  ndcg3: number | null;
+  precision3: number | null;
+  map5: number | null;
+  hitRate3: number | null;
 }
 
 export interface MethodEvalReport {
@@ -32,14 +37,17 @@ export interface MethodEvalReport {
   queryCount: number;
   answerableCount: number;
   unanswerableCount: number;
-  recall1: number;
-  recall3: number;
-  recall5: number;
-  mrr: number;
-  ndcg3: number;
-  ndcg5: number;
-  abstentionAccuracy: number;
-  falseAbstentionRate: number;
+  recall1: number | null;
+  recall3: number | null;
+  recall5: number | null;
+  mrr: number | null;
+  ndcg3: number | null;
+  ndcg5: number | null;
+  precision3: number | null;
+  map5: number | null;
+  hitRate3: number | null;
+  abstentionAccuracy: number | null;
+  falseAbstentionRate: number | null;
   answerFaithfulness: number | null;
   faithfulnessNote: string;
   avgLatencyMs: number;
@@ -50,14 +58,7 @@ export interface MethodEvalReport {
   misses: EvalMiss[];
 }
 
-export interface EvalSummary {
-  id: string;
-  label: string;
-  split: EvalSplit;
-  createdAt: string;
-  corpusDocCount: number;
-  results: MethodEvalReport[];
-}
+export type EvalSummary = SharedEvalSummary;
 
 export interface RunEvaluationOptions {
   split?: EvalSplit;
@@ -84,6 +85,26 @@ function computeRecall(retrievedDocIds: string[], expected: string[], k: number)
   const top = new Set(retrievedDocIds.slice(0, k));
   const hits = expected.filter((id) => top.has(id)).length;
   return hits / expected.length;
+}
+
+function computePrecision(retrievedDocIds: string[], expected: string[], k: number): number {
+  if (k <= 0) return 0;
+  const relevant = new Set(expected);
+  return retrievedDocIds.slice(0, k).filter((id) => relevant.has(id)).length / k;
+}
+
+function computeAveragePrecision(retrievedDocIds: string[], expected: string[], k: number): number {
+  if (expected.length === 0 || k <= 0) return 0;
+  const relevant = new Set(expected);
+  let hits = 0;
+  let precisionSum = 0;
+  for (let index = 0; index < Math.min(k, retrievedDocIds.length); index++) {
+    if (relevant.has(retrievedDocIds[index])) {
+      hits++;
+      precisionSum += hits / (index + 1);
+    }
+  }
+  return precisionSum / Math.min(expected.length, k);
 }
 
 function computeMrr(retrievedDocIds: string[], expected: string[]): number {
@@ -115,31 +136,29 @@ export class EvalService {
   ) {}
 
   getGoldenStats() {
-    const bySplit: Record<GoldenSplit, number> = { tuning: 0, test: 0 };
+    const bySplit: Record<GoldenSplit, number> = { tuning: 0, test: 0, heldout: 0 };
     const byCategory: Record<string, number> = {};
-    for (const q of GOLDEN_SET) {
+    for (const q of ALL_GOLDEN) {
       bySplit[q.split]++;
       byCategory[q.category] = (byCategory[q.category] ?? 0) + 1;
     }
-    return { total: GOLDEN_SET.length, bySplit, byCategory };
+    return { total: ALL_GOLDEN.length, bySplit, byCategory };
   }
 
   async runEvaluation(options: RunEvaluationOptions = {}): Promise<EvalSummary> {
     const split: EvalSplit = options.split ?? 'test';
     const methods: RetrievalMethod[] =
       options.methods && options.methods.length > 0 ? options.methods : [...RETRIEVAL_METHODS];
-    const queries = split === 'all' ? GOLDEN_SET : GOLDEN_SET.filter((q) => q.split === split);
+    const queries = (split === 'all' ? ALL_GOLDEN : ALL_GOLDEN.filter((q) => q.split === split));
     const docs = await this.db.listDocuments();
     await this.retrieval.ensureIndex();
 
     const results: MethodEvalReport[] = [];
     for (const method of methods) {
-      const threshold = DEFAULT_THRESHOLDS[method];
       const report = await this.evaluateMethod(
         method,
         queries,
         split,
-        threshold,
         Boolean(options.includeFaithfulness),
       );
       results.push(report);
@@ -159,7 +178,7 @@ export class EvalService {
         id: summary.id,
         label: summary.label,
         split: summary.split,
-        config: { methods, thresholds: DEFAULT_THRESHOLDS, storageMode: this.db.getMode() },
+        config: { methods, thresholds: DEFAULT_THRESHOLDS, storageMode: this.db.getMode(), retrievalConfigVersion: RETRIEVAL_CONFIG_VERSION, commit: process.env.GIT_COMMIT ?? 'unknown', corpusVersion: process.env.CORPUS_VERSION ?? 'seed-v1', models: { llm: this.llm.getModelInfo().model, embedding: this.retrieval.getMethods().embedding.model, reranker: this.retrieval.getMethods().reranker.model } },
         summary,
         createdAt: summary.createdAt,
       };
@@ -178,7 +197,6 @@ export class EvalService {
     method: RetrievalMethod,
     queries: GoldenQuery[],
     split: EvalSplit,
-    threshold: number,
     includeFaithfulness: boolean,
   ): Promise<MethodEvalReport> {
     let r1 = 0;
@@ -187,6 +205,9 @@ export class EvalService {
     let mrr = 0;
     let ndcg3 = 0;
     let ndcg5 = 0;
+    let precision3 = 0;
+    let map5 = 0;
+    let hitRate3 = 0;
     let answerable = 0;
     let unanswerable = 0;
     let trueAbstain = 0;
@@ -198,10 +219,34 @@ export class EvalService {
     const misses: EvalMiss[] = [];
     const catAcc = new Map<
       GoldenCategory,
-      { n: number; r1: number; r3: number; r5: number; mrr: number; ndcg3: number }
+      { n: number; r1: number; r3: number; r5: number; mrr: number; ndcg3: number; precision3: number; map5: number; hitRate3: number }
     >();
     const faithfulnessScores: number[] = [];
     let faithfulnessNote = 'Requires ANTHROPIC_API_KEY for LLM-as-judge faithfulness grading.';
+    const faithfulnessSampleIds = new Set<string>();
+    if (includeFaithfulness && this.llm.isConfigured()) {
+      // Pick a deterministic, category-stratified sample instead of the first five
+      // records (which are ordered by category and can bias the reported score).
+      const groups = new Map<GoldenCategory, GoldenQuery[]>();
+      for (const query of queries.filter((candidate) => candidate.category !== 'unanswerable')) {
+        const group = groups.get(query.category) ?? [];
+        group.push(query);
+        groups.set(query.category, group);
+      }
+      for (const group of groups.values()) {
+        if (faithfulnessSampleIds.size >= 5) break;
+        if (group.length > 0) faithfulnessSampleIds.add(group[Math.floor((group.length - 1) / 2)].id);
+      }
+      const remaining = queries.filter(
+        (query) => query.category !== 'unanswerable' && !faithfulnessSampleIds.has(query.id),
+      );
+      while (faithfulnessSampleIds.size < 5 && remaining.length > 0) {
+        const index = Math.floor((remaining.length - 1) / 2);
+        const [selected] = remaining.splice(index, 1);
+        faithfulnessSampleIds.add(selected.id);
+      }
+      faithfulnessNote = 'Deterministic category-stratified sample; requires ANTHROPIC_API_KEY.';
+    }
 
     for (const item of queries) {
       const res = await this.retrieval.search(item.q, method, 10);
@@ -219,8 +264,8 @@ export class EvalService {
         }
       }
 
-      const topScore = res.hits[0]?.score ?? 0;
-      const wouldAbstain = res.hits.length === 0 || topScore < threshold;
+      // Evaluation uses the same answerability decision returned by retrieval and the API.
+      const wouldAbstain = !res.answerable;
 
       if (item.category === 'unanswerable') {
         unanswerable++;
@@ -246,6 +291,9 @@ export class EvalService {
       const qmrr = computeMrr(dedupDocIds, item.expected);
       const qndcg3 = computeNdcg(dedupDocIds, item.expected, 3);
       const qndcg5 = computeNdcg(dedupDocIds, item.expected, 5);
+      const qPrecision3 = computePrecision(dedupDocIds, item.expected, 3);
+      const qMap5 = computeAveragePrecision(dedupDocIds, item.expected, 5);
+      const qHitRate3 = qr3 > 0 ? 1 : 0;
 
       r1 += qr1;
       r3 += qr3;
@@ -253,6 +301,9 @@ export class EvalService {
       mrr += qmrr;
       ndcg3 += qndcg3;
       ndcg5 += qndcg5;
+      precision3 += qPrecision3;
+      map5 += qMap5;
+      hitRate3 += qHitRate3;
 
       const acc = catAcc.get(item.category) ?? {
         n: 0,
@@ -261,6 +312,9 @@ export class EvalService {
         r5: 0,
         mrr: 0,
         ndcg3: 0,
+        precision3: 0,
+        map5: 0,
+        hitRate3: 0,
       };
       acc.n++;
       acc.r1 += qr1;
@@ -268,6 +322,9 @@ export class EvalService {
       acc.r5 += qr5;
       acc.mrr += qmrr;
       acc.ndcg3 += qndcg3;
+      acc.precision3 += qPrecision3;
+      acc.map5 += qMap5;
+      acc.hitRate3 += qHitRate3;
       catAcc.set(item.category, acc);
 
       if (qr3 < 1) {
@@ -280,12 +337,7 @@ export class EvalService {
         });
       }
 
-      if (
-        includeFaithfulness &&
-        this.llm.isConfigured() &&
-        faithfulnessScores.length < 5 &&
-        res.hits.length > 0
-      ) {
+      if (faithfulnessSampleIds.has(item.id) && res.hits.length > 0) {
         const llmRes = await this.llm.generateAnswer(item.q, res.hits.slice(0, 3));
         const judge = await this.llm.judgeFaithfulness(item.q, llmRes.answer, res.hits.slice(0, 3));
         totalCost += llmRes.costUsd + judge.costUsd;
@@ -305,6 +357,9 @@ export class EvalService {
         recall5: round(a.r5 / a.n, 3),
         mrr: round(a.mrr / a.n, 3),
         ndcg3: round(a.ndcg3 / a.n, 3),
+        precision3: round(a.precision3 / a.n, 3),
+        map5: round(a.map5 / a.n, 3),
+        hitRate3: round(a.hitRate3 / a.n, 3),
       };
     }
 
@@ -317,14 +372,17 @@ export class EvalService {
       queryCount: queries.length,
       answerableCount: answerable,
       unanswerableCount: unanswerable,
-      recall1: round(r1 / (answerable || 1), 3),
-      recall3: round(r3 / (answerable || 1), 3),
-      recall5: round(r5 / (answerable || 1), 3),
-      mrr: round(mrr / (answerable || 1), 3),
-      ndcg3: round(ndcg3 / (answerable || 1), 3),
-      ndcg5: round(ndcg5 / (answerable || 1), 3),
-      abstentionAccuracy: round(trueAbstain / (unanswerable || 1), 3),
-      falseAbstentionRate: round(falseAbstain / (answerable || 1), 3),
+      recall1: answerable ? round(r1 / answerable, 3) : null,
+      recall3: answerable ? round(r3 / answerable, 3) : null,
+      recall5: answerable ? round(r5 / answerable, 3) : null,
+      mrr: answerable ? round(mrr / answerable, 3) : null,
+      ndcg3: answerable ? round(ndcg3 / answerable, 3) : null,
+      ndcg5: answerable ? round(ndcg5 / answerable, 3) : null,
+      precision3: answerable ? round(precision3 / answerable, 3) : null,
+      map5: answerable ? round(map5 / answerable, 3) : null,
+      hitRate3: answerable ? round(hitRate3 / answerable, 3) : null,
+      abstentionAccuracy: unanswerable ? round(trueAbstain / unanswerable, 3) : null,
+      falseAbstentionRate: answerable ? round(falseAbstain / answerable, 3) : null,
       answerFaithfulness:
         faithfulnessScores.length > 0
           ? round(
@@ -336,7 +394,7 @@ export class EvalService {
       avgLatencyMs: round(avgLatency, 3),
       p95LatencyMs: round(percentile(latencies, 95), 3),
       costPerQueryUsd: round(totalCost / (queries.length || 1), 6),
-      thresholdUsed: threshold,
+      thresholdUsed: DEFAULT_THRESHOLDS[method],
       byCategory,
       misses: misses.slice(0, 12),
     };
