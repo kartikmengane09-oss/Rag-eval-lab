@@ -12,6 +12,7 @@ const embedding_service_1 = require("../retrieval/embedding.service");
 const chunker_service_1 = require("./chunker.service");
 const ingestion_controller_1 = require("./ingestion.controller");
 const ingestion_service_1 = require("./ingestion.service");
+const admin_key_guard_1 = require("../common/admin-key.guard");
 const pdf_parser_service_1 = require("./pdf-parser.service");
 let IngestionModule = class IngestionModule {
 };
@@ -19,7 +20,8 @@ exports.IngestionModule = IngestionModule;
 exports.IngestionModule = IngestionModule = __decorate([
     (0, common_1.Module)({
         controllers: [ingestion_controller_1.IngestionController],
-        providers: [ingestion_service_1.IngestionService, chunker_service_1.ChunkerService, pdf_parser_service_1.PdfParserService, embedding_service_1.EmbeddingService],
+        providers: [ingestion_service_1.IngestionService, chunker_service_1.ChunkerService, pdf_parser_service_1.PdfParserService, embedding_service_1.EmbeddingService, admin_key_guard_1.AdminKeyGuard],
         exports: [ingestion_service_1.IngestionService, chunker_service_1.ChunkerService, pdf_parser_service_1.PdfParserService, embedding_service_1.EmbeddingService],
     })
 ], IngestionModule);
+//# sourceMappingURL=ingestion.module.js.map

@@ -21,9 +21,8 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
-      - name: Retrieval regression gate
-        run: |
-          npm --prefix server run eval -- test
+      - name: Retrieval regression gate (test split only)
+        run: npm --prefix server run eval -- test
         env:
           REQUIRE_DATABASE: 'false'
           NODE_ENV: test

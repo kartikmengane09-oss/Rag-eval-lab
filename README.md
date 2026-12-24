@@ -159,12 +159,12 @@ The backend tests use Node's built-in test runner through `tsx`. They include hy
 
 ### CI and lockfiles
 
-The CI workflow runs type checking, tests, builds and the held-out retrieval regression command. Lockfiles must be generated and committed before merging: run `npm --prefix server install` and `npm --prefix web install` with registry access, then use `npm ci` in CI and Docker. The current archive does not include lockfiles.
+The CI workflow runs type checking, tests, builds and the `test`-split retrieval regression command. It does not run the held-out split. Lockfiles must be generated and committed before CI can pass: run `npm --prefix server install` and `npm --prefix web install` with registry access, then commit both generated lockfiles. The current archive does not include lockfiles.
 
 
 ### Threshold tuning
 
-Run `npm --prefix server run tune-thresholds` to evaluate a small threshold grid against the golden `tuning` split. The script writes the selected thresholds to `server/src/retrieval/retrieval.config.ts`. Review the diff, then run both `test` and `heldout` evaluations; never tune against either split.
+Run `npm --prefix server run tune-thresholds` to evaluate a small threshold grid against the golden `tuning` split. The script writes the selected thresholds to `server/src/retrieval/retrieval.config.ts`. Review the diff, then run the `test` evaluation once. Keep `heldout` untouched until the final frozen experiment; never tune against either split.
 
 The `/api/ask/stream` endpoint validates the complete structured model response before emitting its text in chunks. It preserves the same schema and citation checks as `/api/ask`; it is not provider-token streaming.
 
@@ -179,4 +179,62 @@ Tune only with:
 npm --prefix server run tune-thresholds
 ```
 
-The tuner reads only the tuning split and writes the two gate thresholds. Freeze the resulting config before running `test` and `heldout`. The thresholds currently in source are starting values, not measured performance claims. Do not claim the 80% correct-refusal / 10% false-refusal targets unless the evaluation output demonstrates them.
+The tuner reads only the tuning split and writes the two gate thresholds. Freeze the resulting config before running `test` once. The thresholds currently in source are starting values, not measured performance claims. The tuner reports answerable recall, correct-refusal rate, wrong-refusal rate and wrong refusals grouped by category. Do not claim the 85% correct-refusal / 10% wrong-refusal targets unless the evaluation output demonstrates them.
+
+
+## Updated implementation and verification notes
+
+### Retrieval and answerability (implementation)
+
+- Hybrid retrieval fuses BM25, trigram and dense candidate lists, keeps the top five candidates, then reranks those passages.
+- The answerability decision records word coverage, trigram score, BM25 score, embedding cosine similarity, reranker score and top-document agreement. Strong lexical evidence **or** strong neural embedding evidence can accept a question; trigram is diagnostic rather than a mandatory second gate.
+- Borderline candidates are sent to a constrained model adjudicator using only the top-five passages. A malformed response, unavailable model or timeout fails closed with `model_check_failed` / `model_check_unavailable` reason codes.
+- `/api/methods` exposes the process-local model-check count, added latency and estimated cost. Evaluation reports include these fields and 95% Wilson intervals for top-three hit rate and correct refusals. Results remain broken down by category.
+- `npm --prefix server run tune-thresholds` tunes word-coverage and embedding boundaries on the tuning split only. It never reads test or held-out questions. For meaningful semantic scoring, configure `OPENAI_API_KEY`; local hashed vectors are a lexical fallback and are deliberately not treated as neural semantic evidence.
+
+### Held-out evaluation
+
+The held-out fixture now contains 110 newly written questions, including paraphrases and unanswerable near-misses. Run it exactly once after dependencies and a stable corpus are available:
+
+```bash
+npm --prefix server run eval -- heldout --json
+```
+
+The bundled corpus is still a small synthetic engineering fixture, **not an independently sourced real documentation collection**. Therefore the 110-question set does not satisfy the requested real-documentation benchmark requirement. Replace/augment `server/src/corpus.ts` with documentation you are authorized to evaluate, independently label expected document IDs, freeze the new questions, and then perform the one-time held-out run. The existing `test` set has previously been seen and is only a regression split.
+
+### Faithfulness and human audit
+
+Optional LLM-as-judge faithfulness evaluation samples up to 30 answerable questions using category-stratified selection and requires `ANTHROPIC_API_KEY`. The manual review template is `evaluation/human-faithfulness-audit.csv`; it intentionally contains 30 blank audit rows. A reviewer must populate the question, answer, cited passage and support verdict. No human audit is claimed complete until those rows have been reviewed.
+
+### Deployment safeguards
+
+- The API applies a per-client 120-request/minute process limiter; the Nginx edge applies 60 requests/minute with a small burst. Nginx body size is capped at 5 MB.
+- Upload and delete endpoints require `X-Admin-Key` when configured and refuse mutations in production if no admin key is set.
+- `MAX_DAILY_SPEND_USD` defaults to USD 5 and pauses paid provider calls after the process-local daily ledger reaches the cap. **This is a per-process safety rail, not a durable cross-replica or provider-account hard cap.** Set provider-side billing limits as well; replace the in-memory ledger with a shared Postgres/Redis ledger before multi-replica production.
+- The API trusts one reverse proxy for client IP attribution in the supplied Compose topology. Do not put untrusted proxies in front of it without revisiting `trust proxy`.
+
+### Results and known failures
+
+| Acceptance item | Current status | Evidence / blocker |
+|---|---|---|
+| Typecheck, unit tests and build | Not verified | Workspace dependencies are not installed in this environment; npm registry installation timed out. |
+| Both npm lockfiles | Not generated | Registry metadata unavailable; do not hand-author lockfiles. |
+| GitHub Actions green | Not verified | Archive has no `.git` metadata or remote; cannot push or inspect a GitHub run. |
+| Wrong-refusal target ≤10% | Not measured | Requires tuning on the authorized real corpus and an untouched held-out run. |
+| Correct-refusal target ≥85% | Not measured | Same limitation; no target is claimed. |
+| 100+ unseen questions | Partially implemented | 110 new held-out questions added, but corpus is the bundled synthetic fixture, not real docs. |
+| 95% confidence intervals | Implemented in report schema | Wilson intervals for top-three hit rate and correct refusal rate. |
+| Faithfulness measurement | Implemented, provider-dependent | LLM judge up to 30; requires Anthropic key. |
+| 30-answer human citation audit | Template prepared, not completed | `evaluation/human-faithfulness-audit.csv`; human review is required. |
+| Fresh-clone Docker + Postgres | Not verified | Docker is unavailable in this environment. |
+| Public demo and video | Not delivered | No hosting credentials or recording capability supplied. |
+
+### Two-minute demo recording outline
+
+1. **0:00–0:20** — Show the app, corpus and document ingestion.
+2. **0:20–0:50** — Ask an exact question and a reworded paraphrase; show cited passages and the retrieval signals.
+3. **0:50–1:15** — Ask an unanswerable near-miss; show refusal reason code. Explain that borderline cases are adjudicated and model timeouts fail closed.
+4. **1:15–1:40** — Open evaluation results; show category metrics, confidence intervals, model-check count/latency/cost and faithfulness. Clearly label synthetic-corpus results.
+5. **1:40–2:00** — Show Docker Compose, upload protection, rate limits, spend cap and known limitations.
+
+A public demo URL and a recorded video still need to be supplied/created after deployment.

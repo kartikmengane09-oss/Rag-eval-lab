@@ -36,9 +36,12 @@ let RetrievalController = class RetrievalController {
             method,
             q: dto.q,
             hits: searchRes.hits,
+            answerable: searchRes.answerable,
+            reason: searchRes.reason,
             answer: llmRes.answer,
+            citations: llmRes.citations,
             mode: llmRes.mode,
-            abstained: llmRes.abstained,
+            abstained: !searchRes.answerable || llmRes.abstained,
             latencyMs: +(searchRes.latencyMs + llmRes.latencyMs).toFixed(2),
             retrievalLatencyMs: searchRes.latencyMs,
             llmLatencyMs: llmRes.latencyMs,
@@ -49,7 +52,7 @@ let RetrievalController = class RetrievalController {
     }
     async compare(dto) {
         const k = dto.k ?? 3;
-        const results = await Promise.all(ask_dto_1.RETRIEVAL_METHODS.map(method => this.retrieval.search(dto.q, method, k)));
+        const results = await Promise.all(ask_dto_1.RETRIEVAL_METHODS.map((method) => this.retrieval.search(dto.q, method, k)));
         return { q: dto.q, results };
     }
     async askStream(dto, res) {
@@ -68,16 +71,21 @@ let RetrievalController = class RetrievalController {
             sendEvent('hits', {
                 method,
                 hits: searchRes.hits,
+                answerable: searchRes.answerable,
+                reason: searchRes.reason,
                 retrievalLatencyMs: searchRes.latencyMs,
                 provider: searchRes.provider,
             });
-            const llmRes = await this.llm.streamAnswer(dto.q, searchRes.hits, token => {
+            const llmRes = await this.llm.streamAnswer(dto.q, searchRes.hits, (token) => {
                 sendEvent('token', { text: token });
             });
             sendEvent('done', {
                 answer: llmRes.answer,
                 mode: llmRes.mode,
-                abstained: llmRes.abstained,
+                abstained: !searchRes.answerable || llmRes.abstained,
+                citations: llmRes.citations,
+                answerable: searchRes.answerable,
+                reason: searchRes.reason,
                 latencyMs: +(searchRes.latencyMs + llmRes.latencyMs).toFixed(2),
                 costUsd: +(searchRes.costUsd + llmRes.costUsd).toFixed(6),
                 injectionWarnings: llmRes.injectionWarnings,
@@ -126,3 +134,4 @@ exports.RetrievalController = RetrievalController = __decorate([
     __metadata("design:paramtypes", [retrieval_service_1.RetrievalService,
         llm_service_1.LlmService])
 ], RetrievalController);
+//# sourceMappingURL=retrieval.controller.js.map

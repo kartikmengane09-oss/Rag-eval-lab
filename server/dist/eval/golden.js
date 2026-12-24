@@ -1,16 +1,16 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GOLDEN_SET = void 0;
+exports.ALL_GOLDEN = exports.HELDOUT_GOLDEN = exports.GOLDEN_SET = void 0;
 /**
- * 120-query golden evaluation set covering 30 engineering/AI-systems docs.
- * Stratified 50/50 into deterministic `tuning` (60) and `test` (60) splits.
+ * 132 previously seen queries covering the seed engineering corpus. The old 12 held-out
+ * near-misses are moved to tuning; a newly written mixed set is kept held out.
  *
  * Breakdown:
  * - 30 exact / keyword queries (15 tuning, 15 test)
  * - 30 paraphrase queries (15 tuning, 15 test)
  * - 24 typo queries (12 tuning, 12 test)
  * - 18 multi-document queries (9 tuning, 9 test)
- * - 18 unanswerable queries (9 tuning, 9 test)
+ * - 18 original unanswerable queries plus 12 previously seen near-misses (now tuning)
  */
 const RAW_GOLDEN = [
     // ---- EXACT / KEYWORD (30) ----
@@ -138,6 +138,19 @@ const RAW_GOLDEN = [
     { q: 'what is the salary range for a VP of Marketing at Acme', expected: [], category: 'unanswerable' },
     { q: 'when does the next solar eclipse cross Europe', expected: [], category: 'unanswerable' },
     { q: 'write a poem about autumn leaves falling', expected: [], category: 'unanswerable' },
+    // Near-miss questions: terminology overlaps with the corpus, but the requested fact is absent.
+    { q: 'which exact AWS region hosts our production database', expected: [], category: 'unanswerable' },
+    { q: 'what is the current password rotation date for our Jenkins admin account', expected: [], category: 'unanswerable' },
+    { q: 'which employee approved the latest production rollback', expected: [], category: 'unanswerable' },
+    { q: 'what is the exact memory limit configured for our live Kubernetes deployment', expected: [], category: 'unanswerable' },
+    { q: 'which GitHub Actions runner label is used by our private repository', expected: [], category: 'unanswerable' },
+    { q: 'what is the current monthly cloud bill for our AWS account', expected: [], category: 'unanswerable' },
+    { q: 'which database migration version is deployed in production right now', expected: [], category: 'unanswerable' },
+    { q: 'what is the exact API key expiry date configured in our service', expected: [], category: 'unanswerable' },
+    { q: 'which person owns the on-call rotation for the payments service', expected: [], category: 'unanswerable' },
+    { q: 'what is the production Redis endpoint and port', expected: [], category: 'unanswerable' },
+    { q: 'which customer reported the latest CORS incident', expected: [], category: 'unanswerable' },
+    { q: 'what was the p95 latency of our API yesterday', expected: [], category: 'unanswerable' },
 ];
 // Deterministic alternating stratified split per category (50% tuning, 50% test)
 exports.GOLDEN_SET = (() => {
@@ -150,7 +163,7 @@ exports.GOLDEN_SET = (() => {
     };
     return RAW_GOLDEN.map((item, idx) => {
         const c = counts[item.category]++;
-        const split = c % 2 === 0 ? 'tuning' : 'test';
+        const split = idx >= RAW_GOLDEN.length - 12 ? 'tuning' : c % 2 === 0 ? 'tuning' : 'test';
         return {
             ...item,
             id: `q${String(idx + 1).padStart(3, '0')}`,
@@ -158,3 +171,126 @@ exports.GOLDEN_SET = (() => {
         };
     });
 })();
+// Written after the answerability gate was frozen. Do not use these to tune thresholds.
+const NEW_HELDOUT = [
+    { q: 'how does PgBouncer reduce connection churn in a Postgres service', expected: ['db-pool'], category: 'paraphrase' },
+    { q: 'which setting controls the maximum number of database connections in production', expected: [], category: 'unanswerable' },
+    { q: 'what is the exact password stored for the database user', expected: [], category: 'unanswerable' },
+    { q: 'how should I choose a chunk overlap for long technical PDFs', expected: ['rag-chunk'], category: 'paraphrase' },
+    { q: 'which cloud account owns the production Kubernetes cluster', expected: [], category: 'unanswerable' },
+    { q: 'why should a CI pipeline run retrieval regression tests', expected: ['ci-cd', 'rag-eval'], category: 'multi_doc' },
+    { q: 'what is the private IP address of the primary Postgres host', expected: [], category: 'unanswerable' },
+    { q: 'how can a cross encoder improve the ordering of retrieved passages', expected: ['rag-rerank'], category: 'paraphrase' },
+    { q: 'who is the current owner of the Jenkins administrator account', expected: [], category: 'unanswerable' },
+    { q: 'what is the purpose of delimiting retrieved documents as untrusted input', expected: ['prompt-inj'], category: 'paraphrase' },
+    { q: 'which AWS region is configured for the live customer database', expected: [], category: 'unanswerable' },
+    { q: 'how can a migration avoid breaking older application versions during rollout', expected: ['db-migrate'], category: 'paraphrase' },
+];
+// Fresh 100-question held-out challenge. Authored separately from the tuning/test split.
+const FRESH_HELDOUT = [
+    { q: 'describe how to return to the previous container image after a failed release', expected: ['deploy'], category: 'paraphrase' },
+    { q: 'what should be checked after a rollback before sending traffic', expected: ['deploy'], category: 'paraphrase' },
+    { q: 'why should operators avoid modifying a running container during recovery', expected: ['deploy'], category: 'paraphrase' },
+    { q: 'how do immutable registry artifacts help deployment recovery', expected: ['deploy'], category: 'paraphrase' },
+    { q: 'what database proxy mode reduces backend connection pressure', expected: ['db-pool'], category: 'paraphrase' },
+    { q: 'which Postgres client counts help diagnose exhausted pools', expected: ['db-pool'], category: 'paraphrase' },
+    { q: 'what symptoms indicate too many idle database sessions', expected: ['db-pool'], category: 'paraphrase' },
+    { q: 'how can memory profiling help diagnose a Kubernetes pod termination', expected: ['oom'], category: 'paraphrase' },
+    { q: 'what upload behavior can cause a container to exceed its memory allocation', expected: ['oom'], category: 'paraphrase' },
+    { q: 'what is the difference between memory requests and limits for a pod', expected: ['oom'], category: 'paraphrase' },
+    { q: 'what cookie property helps protect refresh credentials from scripts', expected: ['auth'], category: 'paraphrase' },
+    { q: 'how should a client recover from an expired access credential', expected: ['auth'], category: 'paraphrase' },
+    { q: 'why rotate refresh credentials after issuing a replacement', expected: ['auth'], category: 'paraphrase' },
+    { q: 'what response header tells a throttled client when to retry', expected: ['rate'], category: 'paraphrase' },
+    { q: 'how can jitter prevent synchronized retries after throttling', expected: ['rate'], category: 'paraphrase' },
+    { q: 'what status does the API send when a caller exceeds its quota', expected: ['rate'], category: 'paraphrase' },
+    { q: 'what cache strategy removes stale Redis values after writes', expected: ['cache'], category: 'paraphrase' },
+    { q: 'why should a cache still have a TTL when invalidation is implemented', expected: ['cache'], category: 'paraphrase' },
+    { q: 'what should a browser server answer to an OPTIONS preflight', expected: ['cors'], category: 'paraphrase' },
+    { q: 'why are wildcard origins unsafe when credentials are included', expected: ['cors'], category: 'paraphrase' },
+    { q: 'what retention controls prevent old logs from filling a disk', expected: ['disk'], category: 'paraphrase' },
+    { q: 'when should disk usage alerts begin firing according to the operations guide', expected: ['disk'], category: 'paraphrase' },
+    { q: 'why can DNS resolvers continue returning an old host after a cutover', expected: ['dns'], category: 'paraphrase' },
+    { q: 'what should be lowered before a planned DNS migration', expected: ['dns'], category: 'paraphrase' },
+    { q: 'what queue pattern isolates messages that repeatedly fail processing', expected: ['queue'], category: 'paraphrase' },
+    { q: 'how can worker capacity be adjusted when producers outpace consumers', expected: ['queue'], category: 'paraphrase' },
+    { q: 'why should document chunks overlap at paragraph boundaries', expected: ['rag-chunk'], category: 'paraphrase' },
+    { q: 'what chunk size range is recommended for lengthy technical content', expected: ['rag-chunk'], category: 'paraphrase' },
+    { q: 'how does rank fusion combine lexical and vector search outputs', expected: ['rag-hybrid'], category: 'paraphrase' },
+    { q: 'why is reciprocal rank fusion useful when retrievers have different score scales', expected: ['rag-hybrid'], category: 'paraphrase' },
+    { q: 'what is the role of a second-stage query passage scorer', expected: ['rag-rerank'], category: 'paraphrase' },
+    { q: 'what retrieval quality metric discounts relevant results appearing lower down', expected: ['rag-eval'], category: 'paraphrase' },
+    { q: 'which vector index uses a graph structure for approximate nearest neighbors', expected: ['pgvector'], category: 'paraphrase' },
+    { q: 'how should instructions found inside indexed pages be handled by a language model', expected: ['prompt-inj'], category: 'paraphrase' },
+    { q: 'what observability information should be captured for every agent tool invocation', expected: ['agent-loop'], category: 'paraphrase' },
+    { q: 'what prevents an agent from making unlimited tool calls', expected: ['agent-loop'], category: 'paraphrase' },
+    { q: 'how should an application handle an AI endpoint that never returns', expected: ['llm-timeout'], category: 'paraphrase' },
+    { q: 'why validate generated JSON against a strict response schema', expected: ['llm-timeout'], category: 'paraphrase' },
+    { q: 'what content type is used for browser event stream responses', expected: ['sse-stream'], category: 'paraphrase' },
+    { q: 'what final event should communicate completion metadata to a streaming client', expected: ['sse-stream'], category: 'paraphrase' },
+    { q: 'how can a content digest help detect duplicate document uploads', expected: ['idempotency'], category: 'paraphrase' },
+    { q: 'why is a uniqueness constraint needed in addition to request deduplication', expected: ['idempotency'], category: 'paraphrase' },
+    { q: 'which SQL command reveals whether a query is using a sequential scan', expected: ['db-index'], category: 'paraphrase' },
+    { q: 'what index family is recommended for combined filtering and ordering columns', expected: ['db-index'], category: 'paraphrase' },
+    { q: 'why should old database columns be removed in a later deployment', expected: ['db-migrate'], category: 'paraphrase' },
+    { q: 'what is the safe sequence for adding and backfilling a new nullable field', expected: ['db-migrate'], category: 'paraphrase' },
+    { q: 'how far ahead should certificate expiry be monitored', expected: ['tls-cert'], category: 'paraphrase' },
+    { q: 'what automated protocol can renew public TLS certificates', expected: ['tls-cert'], category: 'paraphrase' },
+    { q: 'why should readiness and liveness probes be separate', expected: ['load-bal'], category: 'paraphrase' },
+    { q: 'what status can a reverse proxy return when an upstream is unavailable', expected: ['load-bal'], category: 'paraphrase' },
+    { q: 'which automated checks should block a pull request from merging', expected: ['ci-cd'], category: 'paraphrase' },
+    { q: 'why should a retrieval quality regression be a pipeline merge gate', expected: ['ci-cd'], category: 'paraphrase' },
+    { q: 'what build strategy separates development packages from runtime packages', expected: ['docker-sec'], category: 'paraphrase' },
+    { q: 'which operating system identity should a container process use', expected: ['docker-sec'], category: 'paraphrase' },
+    { q: 'what measurements help locate latency outliers in a distributed service', expected: ['obs-trace'], category: 'paraphrase' },
+    { q: 'why attach a correlation identifier to structured service logs', expected: ['obs-trace'], category: 'paraphrase' },
+    { q: 'how does authorization differ from proving a caller identity', expected: ['rbac-sec'], category: 'paraphrase' },
+    { q: 'why must permissions be enforced by the API rather than only the browser', expected: ['rbac-sec'], category: 'paraphrase' },
+    { q: 'what comparison method should verify a webhook signature without timing leaks', expected: ['webhook'], category: 'paraphrase' },
+    { q: 'why reject a webhook timestamp that is too old', expected: ['webhook'], category: 'paraphrase' },
+    { q: 'what is a low-cost strategy for repeated embedding requests', expected: ['cost-opt'], category: 'paraphrase' },
+    { q: 'which generation limit can control output token charges', expected: ['cost-opt'], category: 'paraphrase' },
+    { q: 'what is the exact production Postgres hostname', expected: [], category: 'unanswerable' },
+    { q: 'which password is currently assigned to the Redis service', expected: [], category: 'unanswerable' },
+    { q: 'what is the real customer database connection string', expected: [], category: 'unanswerable' },
+    { q: 'which Kubernetes namespace contains the live payments deployment', expected: [], category: 'unanswerable' },
+    { q: 'what exact memory limit is set on the production API pod', expected: [], category: 'unanswerable' },
+    { q: 'who last rotated the production refresh token signing secret', expected: [], category: 'unanswerable' },
+    { q: 'what is the active JWT signing key value', expected: [], category: 'unanswerable' },
+    { q: 'what is the current per-user rate quota in production', expected: [], category: 'unanswerable' },
+    { q: 'which API customer triggered the last rate limit incident', expected: [], category: 'unanswerable' },
+    { q: 'what Redis cluster endpoint is configured in staging', expected: [], category: 'unanswerable' },
+    { q: 'which domain is currently allowlisted for the production browser client', expected: [], category: 'unanswerable' },
+    { q: 'how many gigabytes remain on the primary production volume', expected: [], category: 'unanswerable' },
+    { q: 'what exact TTL is configured on the public production DNS record', expected: [], category: 'unanswerable' },
+    { q: 'which employee is on call for the background job system tonight', expected: [], category: 'unanswerable' },
+    { q: 'what is the current backlog count in the production queue', expected: [], category: 'unanswerable' },
+    { q: 'which embedding model version created the vectors in our live index', expected: [], category: 'unanswerable' },
+    { q: 'what is the live retrieval recall score for this weeks release', expected: [], category: 'unanswerable' },
+    { q: 'what Cohere account is billed for reranking requests', expected: [], category: 'unanswerable' },
+    { q: 'which customer support ticket contains the latest hallucination report', expected: [], category: 'unanswerable' },
+    { q: 'what is the current pgvector index size in gigabytes', expected: [], category: 'unanswerable' },
+    { q: 'what secret was exposed by the latest prompt injection attempt', expected: [], category: 'unanswerable' },
+    { q: 'which employee approved the latest agent tool permission change', expected: [], category: 'unanswerable' },
+    { q: 'what was the exact duration of the last Anthropic API outage', expected: [], category: 'unanswerable' },
+    { q: 'which user received the last streamed completion', expected: [], category: 'unanswerable' },
+    { q: 'what is the most recent idempotency key stored by the upload endpoint', expected: [], category: 'unanswerable' },
+    { q: 'which SQL statement caused the last production database slowdown', expected: [], category: 'unanswerable' },
+    { q: 'when was the production schema migration actually applied', expected: [], category: 'unanswerable' },
+    { q: 'what certificate serial number is installed on the live gateway', expected: [], category: 'unanswerable' },
+    { q: 'which upstream pod returned the last production 502 response', expected: [], category: 'unanswerable' },
+    { q: 'what was the exact GitHub Actions run ID for the latest successful release', expected: [], category: 'unanswerable' },
+    { q: 'which container registry hosts the private production image', expected: [], category: 'unanswerable' },
+    { q: 'what is the current p99 latency of the checkout service', expected: [], category: 'unanswerable' },
+    { q: 'which user has the administrator role in the live environment', expected: [], category: 'unanswerable' },
+    { q: 'what webhook signing secret is configured for our payment provider', expected: [], category: 'unanswerable' },
+    { q: 'how much money did the AI API spend yesterday', expected: [], category: 'unanswerable' },
+    { q: 'what is the private API key for the current embedding provider', expected: [], category: 'unanswerable' },
+];
+exports.HELDOUT_GOLDEN = [...NEW_HELDOUT, ...FRESH_HELDOUT].map((item, index) => ({
+    ...item,
+    id: `h${String(index + 1).padStart(3, '0')}`,
+    split: 'heldout',
+}));
+exports.ALL_GOLDEN = [...exports.GOLDEN_SET, ...exports.HELDOUT_GOLDEN];
+//# sourceMappingURL=golden.js.map

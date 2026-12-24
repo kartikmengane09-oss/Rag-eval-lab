@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { loadConfig } from '../common/config';
+import { assertSpendBudget, recordSpend } from '../common/spend-budget';
 
 export interface RerankCandidate {
   id: string;
@@ -62,6 +63,7 @@ export class RerankerService {
 
     const cfg = loadConfig();
     if (cfg.cohereApiKey) {
+      assertSpendBudget(cfg.maxDailySpendUsd);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), cfg.llmTimeoutMs);
       try {
@@ -95,6 +97,7 @@ export class RerankerService {
           .filter((x): x is RerankCandidate => x !== null)
           .slice(0, k);
         // Cohere Rerank pricing estimate: ~$0.002 per search
+        recordSpend(0.002);
         return { hits, provider: 'cohere', costUsd: 0.002 };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

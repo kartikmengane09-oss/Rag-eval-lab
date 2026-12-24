@@ -21,8 +21,8 @@ async function main(): Promise<void> {
   const pdfParser = new PdfParserService();
   const ingestion = new IngestionService(db, chunker, pdfParser, embedder);
   const reranker = new RerankerService();
-  const retrieval = new RetrievalService(db, embedder, reranker, ingestion);
   const llm = new LlmService();
+  const retrieval = new RetrievalService(db, embedder, reranker, ingestion, llm);
   const evalService = new EvalService(retrieval, db, llm);
 
   for (const d of SEED_CORPUS) {
@@ -66,6 +66,10 @@ async function main(): Promise<void> {
       avgMs: r.avgLatencyMs,
       p95Ms: r.p95LatencyMs,
       costUsd: r.costPerQueryUsd,
+      modelChecks: r.modelChecks.count,
+      modelCheckLatencyMs: r.modelChecks.addedLatencyMs,
+      modelCheckCostUsd: r.modelChecks.costUsd,
+      confidenceIntervals95: r.confidenceIntervals95,
     })),
   );
 

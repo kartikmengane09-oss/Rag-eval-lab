@@ -9,6 +9,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RetrievalModule = void 0;
 const common_1 = require("@nestjs/common");
 const ingestion_module_1 = require("../ingestion/ingestion.module");
+const llm_module_1 = require("../llm/llm.module");
 const reranker_service_1 = require("./reranker.service");
 const retrieval_controller_1 = require("./retrieval.controller");
 const retrieval_service_1 = require("./retrieval.service");
@@ -17,9 +18,10 @@ let RetrievalModule = class RetrievalModule {
 exports.RetrievalModule = RetrievalModule;
 exports.RetrievalModule = RetrievalModule = __decorate([
     (0, common_1.Module)({
-        imports: [ingestion_module_1.IngestionModule],
+        imports: [ingestion_module_1.IngestionModule, llm_module_1.LlmModule],
         controllers: [retrieval_controller_1.RetrievalController],
         providers: [retrieval_service_1.RetrievalService, reranker_service_1.RerankerService],
         exports: [retrieval_service_1.RetrievalService, reranker_service_1.RerankerService],
     })
 ], RetrievalModule);
+//# sourceMappingURL=retrieval.module.js.map

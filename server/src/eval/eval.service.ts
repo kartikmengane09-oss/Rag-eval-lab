@@ -56,6 +56,10 @@ export interface MethodEvalReport {
   thresholdUsed: number;
   byCategory: Record<string, CategoryMetrics>;
   misses: EvalMiss[];
+  wrongRefusalsByCategory: Record<string, EvalMiss[]>;
+  confidenceIntervals95: { hitRate3: { lower: number; upper: number } | null; correctRefusalRate: { lower: number; upper: number } | null };
+  modelChecks: { count: number; addedLatencyMs: number; costUsd: number };
+  abstentionByCategory: Record<string, { count: number; correctRefusals: number; wrongRefusals: number; correctRefusalRate: number | null; confidenceInterval95: { lower: number; upper: number } | null }>;
 }
 
 export type EvalSummary = SharedEvalSummary;
@@ -78,6 +82,16 @@ function percentile(xs: number[], p: number): number {
   const sorted = [...xs].sort((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length));
   return sorted[idx];
+}
+
+function wilsonInterval(successes: number, total: number): { lower: number; upper: number } | null {
+  if (total <= 0) return null;
+  const z = 1.96;
+  const p = successes / total;
+  const denominator = 1 + (z * z) / total;
+  const center = (p + (z * z) / (2 * total)) / denominator;
+  const margin = (z * Math.sqrt((p * (1 - p) / total) + (z * z) / (4 * total * total))) / denominator;
+  return { lower: round(Math.max(0, center - margin), 3), upper: round(Math.min(1, center + margin), 3) };
 }
 
 function computeRecall(retrievedDocIds: string[], expected: string[], k: number): number {
@@ -217,11 +231,13 @@ export class EvalService {
 
     const latencies: number[] = [];
     const misses: EvalMiss[] = [];
+    const wrongRefusalsByCategory: Record<string, EvalMiss[]> = {};
     const catAcc = new Map<
       GoldenCategory,
       { n: number; r1: number; r3: number; r5: number; mrr: number; ndcg3: number; precision3: number; map5: number; hitRate3: number }
     >();
     const faithfulnessScores: number[] = [];
+    const abstentionByCategoryRaw: Record<string, { count: number; correctRefusals: number; wrongRefusals: number }> = {};
     let faithfulnessNote = 'Requires ANTHROPIC_API_KEY for LLM-as-judge faithfulness grading.';
     const faithfulnessSampleIds = new Set<string>();
     if (includeFaithfulness && this.llm.isConfigured()) {
@@ -234,18 +250,18 @@ export class EvalService {
         groups.set(query.category, group);
       }
       for (const group of groups.values()) {
-        if (faithfulnessSampleIds.size >= 5) break;
+        if (faithfulnessSampleIds.size >= 30) break;
         if (group.length > 0) faithfulnessSampleIds.add(group[Math.floor((group.length - 1) / 2)].id);
       }
       const remaining = queries.filter(
         (query) => query.category !== 'unanswerable' && !faithfulnessSampleIds.has(query.id),
       );
-      while (faithfulnessSampleIds.size < 5 && remaining.length > 0) {
+      while (faithfulnessSampleIds.size < 30 && remaining.length > 0) {
         const index = Math.floor((remaining.length - 1) / 2);
         const [selected] = remaining.splice(index, 1);
         faithfulnessSampleIds.add(selected.id);
       }
-      faithfulnessNote = 'Deterministic category-stratified sample; requires ANTHROPIC_API_KEY.';
+      faithfulnessNote = 'Deterministic category-stratified sample of up to 30 answers; requires ANTHROPIC_API_KEY.';
     }
 
     for (const item of queries) {
@@ -266,6 +282,10 @@ export class EvalService {
 
       // Evaluation uses the same answerability decision returned by retrieval and the API.
       const wouldAbstain = !res.answerable;
+      const abstentionCategory = (abstentionByCategoryRaw[item.category] ??= { count: 0, correctRefusals: 0, wrongRefusals: 0 });
+      abstentionCategory.count++;
+      if (item.category === 'unanswerable' && wouldAbstain) abstentionCategory.correctRefusals++;
+      if (item.category !== 'unanswerable' && wouldAbstain) abstentionCategory.wrongRefusals++;
 
       if (item.category === 'unanswerable') {
         unanswerable++;
@@ -283,7 +303,14 @@ export class EvalService {
       }
 
       answerable++;
-      if (wouldAbstain) falseAbstain++;
+      if (wouldAbstain) {
+        falseAbstain++;
+        const miss: EvalMiss = {
+          id: item.id, q: item.q, category: item.category,
+          expected: item.expected, gotTop3: dedupDocIds.slice(0, 3),
+        };
+        (wrongRefusalsByCategory[item.category] ??= []).push(miss);
+      }
 
       const qr1 = computeRecall(dedupDocIds, item.expected, 1);
       const qr3 = computeRecall(dedupDocIds, item.expected, 3);
@@ -397,6 +424,10 @@ export class EvalService {
       thresholdUsed: DEFAULT_THRESHOLDS[method],
       byCategory,
       misses: misses.slice(0, 12),
+      wrongRefusalsByCategory,
+      confidenceIntervals95: { hitRate3: wilsonInterval(Math.round(hitRate3), answerable), correctRefusalRate: wilsonInterval(trueAbstain, unanswerable) },
+      modelChecks: this.retrieval.getMethods().answerabilityModelChecks,
+      abstentionByCategory: Object.fromEntries(Object.entries(abstentionByCategoryRaw).map(([category, values]) => [category, { ...values, correctRefusalRate: category === 'unanswerable' ? round(values.correctRefusals / (values.count || 1), 3) : null, confidenceInterval95: category === 'unanswerable' ? wilsonInterval(values.correctRefusals, values.count) : null }])),
     };
   }
 }

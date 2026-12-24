@@ -13,7 +13,7 @@ export interface Answerability {
   answerable: boolean;
   reason: string;
   reasonCode?: string;
-  signals?: { wordCoverage: number; trigramScore: number; bm25Score: number; topDocumentAgreement: boolean };
+  signals?: { wordCoverage: number; trigramScore: number; bm25Score: number; embeddingSimilarity: number; rerankerScore: number; topDocumentAgreement: boolean };
   gateVersion?: string;
 }
 
@@ -79,6 +79,10 @@ export interface MethodEvalReport {
   thresholdUsed: number;
   byCategory: Record<string, CategoryMetrics>;
   misses: EvalMiss[];
+  wrongRefusalsByCategory: Record<string, EvalMiss[]>;
+  confidenceIntervals95: { hitRate3: { lower: number; upper: number } | null; correctRefusalRate: { lower: number; upper: number } | null };
+  modelChecks: { count: number; addedLatencyMs: number; costUsd: number };
+  abstentionByCategory: Record<string, { count: number; correctRefusals: number; wrongRefusals: number; correctRefusalRate: number | null; confidenceInterval95: { lower: number; upper: number } | null }>;
 }
 
 export interface EvalSummary {

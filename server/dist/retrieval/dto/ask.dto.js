@@ -10,8 +10,8 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CompareDto = exports.AskDto = exports.RETRIEVAL_METHODS = void 0;
-const class_validator_1 = require("class-validator");
 const class_transformer_1 = require("class-transformer");
+const class_validator_1 = require("class-validator");
 exports.RETRIEVAL_METHODS = ['bm25', 'trigram', 'hybrid', 'embedding', 'reranked'];
 class AskDto {
     q;
@@ -57,3 +57,4 @@ __decorate([
     (0, class_validator_1.Max)(10),
     __metadata("design:type", Number)
 ], CompareDto.prototype, "k", void 0);
+//# sourceMappingURL=ask.dto.js.map

@@ -15,6 +15,7 @@ export interface AppConfig {
   corsOrigin: string;
   requireDatabase: boolean;
   adminApiKey?: string;
+  maxDailySpendUsd: number;
 }
 
 export function loadConfig(): AppConfig {
@@ -43,5 +44,6 @@ export function loadConfig(): AppConfig {
     corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
     requireDatabase,
     adminApiKey: process.env.ADMIN_API_KEY || undefined,
+    maxDailySpendUsd: Math.max(0, Number(process.env.MAX_DAILY_SPEND_USD ?? 5)),
   };
 }

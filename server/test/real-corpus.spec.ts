@@ -4,7 +4,7 @@ import { SEED_CORPUS } from '../src/corpus';
 import { RetrievalService } from '../src/retrieval/retrieval.service';
 import { EmbeddingService } from '../src/retrieval/embedding.service';
 import type { ChunkRecord, DatabaseService } from '../src/database/database.service';
-import type { RerankerService } from '../src/retrieval/reranker.service';
+import { RerankerService } from '../src/retrieval/reranker.service';
 import type { IngestionService } from '../src/ingestion/ingestion.service';
 
 test('seed corpus: relevant technical question is answerable and unrelated question is refused', async () => {
@@ -28,12 +28,12 @@ test('seed corpus: relevant technical question is answerable and unrelated quest
     getMode: () => 'in-memory',
   } as unknown as DatabaseService;
   const ingestion = { onIndexChanged: () => undefined } as unknown as IngestionService;
-  const retrieval = new RetrievalService(db, embedder, {} as RerankerService, ingestion);
+  const retrieval = new RetrievalService(db, embedder, new RerankerService(), ingestion);
 
   const relevant = await retrieval.search('Postgres connection pool exhaustion PgBouncer', 'hybrid', 5);
   const unrelated = await retrieval.search('weather forecast and hiking trails near Banff', 'hybrid', 5);
 
   assert.equal(relevant.answerable, true);
   assert.equal(unrelated.answerable, false);
-  assert.match(unrelated.reason, /No retrieval method returned a candidate above its ranking threshold/);
+  assert.equal(unrelated.reasonCode, 'model_check_unavailable');
 });

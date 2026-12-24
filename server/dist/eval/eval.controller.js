@@ -24,7 +24,7 @@ class RunEvalDto {
 exports.RunEvalDto = RunEvalDto;
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_validator_1.IsIn)(['tuning', 'test', 'all']),
+    (0, class_validator_1.IsIn)(['tuning', 'test', 'heldout', 'all']),
     __metadata("design:type", String)
 ], RunEvalDto.prototype, "split", void 0);
 __decorate([
@@ -44,7 +44,7 @@ let EvalController = class EvalController {
         this.evalService = evalService;
     }
     async getLatest(split) {
-        const validSplit = split === 'tuning' || split === 'all' ? split : 'test';
+        const validSplit = split === 'tuning' || split === 'heldout' || split === 'all' ? split : 'test';
         const summary = await this.evalService.runEvaluation({ split: validSplit, save: false });
         return summary;
     }
@@ -94,3 +94,4 @@ exports.EvalController = EvalController = __decorate([
     (0, common_1.Controller)('api/evals'),
     __metadata("design:paramtypes", [eval_service_1.EvalService])
 ], EvalController);
+//# sourceMappingURL=eval.controller.js.map

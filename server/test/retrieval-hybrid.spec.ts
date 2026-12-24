@@ -23,7 +23,7 @@ function makeService() {
     embedSyncLocal: () => [1, 0],
     getProviderInfo: () => ({ provider: 'local-hashed', model: 'test', dimension: 2, isExternal: false }),
   } as unknown as EmbeddingService;
-  const reranker = {} as RerankerService;
+  const reranker = { rerank: async (_q: string, candidates: Array<{ id: string; documentId: string; text: string; title?: string; score: number }>, k = 5) => ({ hits: candidates.slice(0, k).map((candidate) => ({ ...candidate, score: 0.9 })), provider: 'heuristic', costUsd: 0 }) } as unknown as RerankerService;
   const ingestion = { onIndexChanged: () => undefined } as unknown as IngestionService;
   return new RetrievalService(db, embedder, reranker, ingestion);
 }

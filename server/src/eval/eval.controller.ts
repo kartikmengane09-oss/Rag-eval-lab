@@ -4,7 +4,7 @@ import { EvalService, EvalSplit } from './eval.service';
 
 export class RunEvalDto {
   @IsOptional()
-  @IsIn(['tuning', 'test', 'all'])
+  @IsIn(['tuning', 'test', 'heldout', 'all'])
   split?: EvalSplit;
 
   @IsOptional()

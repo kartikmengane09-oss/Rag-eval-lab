@@ -67,3 +67,4 @@ exports.AgentController = AgentController = __decorate([
     (0, common_1.Controller)('api/agent'),
     __metadata("design:paramtypes", [agent_service_1.AgentService])
 ], AgentController);
+//# sourceMappingURL=agent.controller.js.map

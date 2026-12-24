@@ -57,26 +57,62 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     async onModuleInit() {
         const config = (0, config_1.loadConfig)();
         if (!config.databaseUrl) {
-            this.logger.warn('DATABASE_URL not set; running with in-memory storage. Set DATABASE_URL to enable Postgres + pgvector.');
+            const message = 'DATABASE_URL is not set.';
+            if (config.requireDatabase)
+                throw new Error(`${message} Persistent storage is required in this environment.`);
+            this.logger.warn(`${message} Running with in-memory storage for local development only.`);
             return;
         }
         try {
-            const pool = new pg_1.Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000 });
+            const pool = new pg_1.Pool({
+                connectionString: config.databaseUrl,
+                connectionTimeoutMillis: 5000,
+            });
             await pool.query('SELECT 1');
-            const schemaPath = path.join(__dirname, 'schema.sql');
-            if (fs.existsSync(schemaPath)) {
-                const sql = fs.readFileSync(schemaPath, 'utf8');
-                await pool.query(sql);
-            }
+            await this.runMigrations(pool);
             this.pool = pool;
             this.mode = 'postgres-pgvector';
             this.logger.log('Connected to PostgreSQL with pgvector.');
         }
         catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            this.logger.error(`Failed to connect to Postgres (${msg}); falling back to in-memory storage.`);
+            this.logger.error(`Failed to connect to Postgres (${msg}).`);
             this.pool = null;
             this.mode = 'in-memory';
+            if (config.requireDatabase) {
+                throw new Error(`PostgreSQL is required but unavailable: ${msg}`);
+            }
+            this.logger.warn('Falling back to in-memory storage. Data will not persist across restarts.');
+        }
+    }
+    async runMigrations(pool) {
+        const directory = path.join(__dirname, 'migrations');
+        await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+        if (!fs.existsSync(directory))
+            throw new Error(`Migration directory not found: ${directory}`);
+        const files = fs.readdirSync(directory).filter((name) => name.endsWith('.sql')).sort();
+        for (const name of files) {
+            const existing = await pool.query('SELECT 1 FROM schema_migrations WHERE name = $1', [name]);
+            if (existing.rowCount)
+                continue;
+            const client = await pool.connect();
+            try {
+                await client.query('BEGIN');
+                await client.query(fs.readFileSync(path.join(directory, name), 'utf8'));
+                await client.query('INSERT INTO schema_migrations (name) VALUES ($1)', [name]);
+                await client.query('COMMIT');
+                this.logger.log(`Applied database migration: ${name}`);
+            }
+            catch (error) {
+                await client.query('ROLLBACK');
+                throw error;
+            }
+            finally {
+                client.release();
+            }
         }
     }
     async onModuleDestroy() {
@@ -109,7 +145,7 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     async listDocuments() {
         if (this.pool) {
             const { rows } = await this.pool.query('SELECT * FROM documents ORDER BY created_at ASC');
-            return rows.map(this.mapDocRow);
+            return rows.map((r) => this.mapDocRow(r));
         }
         return [...this.docs.values()];
     }
@@ -187,20 +223,21 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     async listChunks() {
         if (this.pool) {
             const { rows } = await this.pool.query('SELECT * FROM chunks ORDER BY document_id ASC, chunk_index ASC');
-            return rows.map(this.mapChunkRow);
+            return rows.map((r) => this.mapChunkRow(r));
         }
         return [...this.chunks.values()];
     }
-    async vectorSearchPg(embedding, k) {
+    async vectorSearchPg(embedding, k, provider) {
         if (!this.pool)
             return [];
         const vecLiteral = `[${embedding.join(',')}]`;
         const { rows } = await this.pool.query(`SELECT *, 1 - (embedding <=> $1::vector) AS cosine_sim
        FROM chunks
        WHERE embedding IS NOT NULL
+         AND ($3::text IS NULL OR metadata->>'embeddingProvider' = $3)
        ORDER BY embedding <=> $1::vector
-       LIMIT $2`, [vecLiteral, k]);
-        return rows.map(r => ({
+       LIMIT $2`, [vecLiteral, k, provider ?? null]);
+        return rows.map((r) => ({
             chunk: this.mapChunkRow(r),
             score: Number(r.cosine_sim),
         }));
@@ -208,7 +245,14 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     async saveEvalRun(run) {
         if (this.pool) {
             await this.pool.query(`INSERT INTO eval_runs (id, label, split, config, summary, created_at)
-         VALUES ($1,$2,$3,$4,$5,$6)`, [run.id, run.label, run.split, JSON.stringify(run.config), JSON.stringify(run.summary), run.createdAt]);
+         VALUES ($1,$2,$3,$4,$5,$6)`, [
+                run.id,
+                run.label,
+                run.split,
+                JSON.stringify(run.config),
+                JSON.stringify(run.summary),
+                run.createdAt,
+            ]);
             return;
         }
         this.evalRuns.set(run.id, run);
@@ -216,7 +260,7 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     async listEvalRuns() {
         if (this.pool) {
             const { rows } = await this.pool.query('SELECT * FROM eval_runs ORDER BY created_at DESC LIMIT 50');
-            return rows.map(r => ({
+            return rows.map((r) => ({
                 id: r.id,
                 label: r.label,
                 split: r.split,
@@ -244,7 +288,11 @@ let DatabaseService = DatabaseService_1 = class DatabaseService {
     mapChunkRow(r) {
         let embedding;
         if (typeof r.embedding === 'string') {
-            embedding = r.embedding.replace(/^\[|\]$/g, '').split(',').filter(Boolean).map(Number);
+            embedding = r.embedding
+                .replace(/^\[|\]$/g, '')
+                .split(',')
+                .filter(Boolean)
+                .map(Number);
         }
         else if (Array.isArray(r.embedding)) {
             embedding = r.embedding.map(Number);
@@ -266,3 +314,4 @@ exports.DatabaseService = DatabaseService;
 exports.DatabaseService = DatabaseService = DatabaseService_1 = __decorate([
     (0, common_1.Injectable)()
 ], DatabaseService);
+//# sourceMappingURL=database.service.js.map

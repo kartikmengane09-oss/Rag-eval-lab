@@ -1,6 +1,7 @@
 import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { loadConfig } from '../common/config';
+import { assertSpendBudget, recordSpend } from '../common/spend-budget';
 
 export interface EmbeddingProviderInfo {
   provider: 'openai' | 'local-hashed';
@@ -114,6 +115,7 @@ export class EmbeddingService {
       return { vector, provider: 'local-hashed', costUsd: 0 };
     }
 
+    assertSpendBudget(cfg.maxDailySpendUsd);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), cfg.llmTimeoutMs);
     try {
@@ -144,6 +146,7 @@ export class EmbeddingService {
       const promptTokens = Number(data?.usage?.prompt_tokens ?? Math.ceil(text.length / 4));
       // text-embedding-3-small pricing: $0.02 / 1M tokens
       const costUsd = (promptTokens / 1_000_000) * 0.02;
+      recordSpend(costUsd);
       this.cache.set(cacheKey, { vector, provider: 'openai' });
       this.evictOldestCacheEntry();
       return { vector, provider: 'openai', costUsd };

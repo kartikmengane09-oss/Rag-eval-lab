@@ -106,10 +106,16 @@ let IngestionService = class IngestionService {
         const existing = await this.db.findDocumentByHash(contentHash);
         if (existing) {
             if (params.skipIfDuplicate) {
-                const allChunks = (await this.db.listChunks()).filter(c => c.documentId === existing.id);
+                const allChunks = (await this.db.listChunks()).filter((c) => c.documentId === existing.id);
                 return {
                     document: { ...this.stripRawText(existing), chunkCount: allChunks.length },
-                    chunks: allChunks.map(c => ({ id: c.id, chunkIndex: c.chunkIndex, text: c.text, charStart: c.charStart, charEnd: c.charEnd })),
+                    chunks: allChunks.map((c) => ({
+                        id: c.id,
+                        chunkIndex: c.chunkIndex,
+                        text: c.text,
+                        charStart: c.charStart,
+                        charEnd: c.charEnd,
+                    })),
                     duplicate: true,
                     injectionWarnings: [],
                     embeddingProvider: this.embedder.getProviderInfo().provider,
@@ -157,7 +163,11 @@ let IngestionService = class IngestionService {
                 charStart: rc.charStart,
                 charEnd: rc.charEnd,
                 embedding: vector,
-                metadata: { title: doc.title, injectionFlagged: injectionScan.flagged, embeddingProvider: provider },
+                metadata: {
+                    title: doc.title,
+                    injectionFlagged: injectionScan.flagged,
+                    embeddingProvider: provider,
+                },
                 createdAt: now,
             });
         }
@@ -165,7 +175,7 @@ let IngestionService = class IngestionService {
         this.notifyIndexChanged();
         return {
             document: { ...this.stripRawText(doc), chunkCount: storedChunks.length },
-            chunks: storedChunks.map(c => ({
+            chunks: storedChunks.map((c) => ({
                 id: c.id,
                 chunkIndex: c.chunkIndex,
                 text: c.text,
@@ -177,12 +187,50 @@ let IngestionService = class IngestionService {
             embeddingProvider: lastProvider,
         };
     }
+    async reembedDocumentsIfProviderChanged() {
+        const provider = this.embedder.getProviderInfo().provider;
+        const documents = await this.db.listDocuments();
+        const chunks = await this.db.listChunks();
+        let updated = 0;
+        for (const document of documents) {
+            const existing = chunks.filter((chunk) => chunk.documentId === document.id);
+            if (existing.length > 0 && existing.every((chunk) => chunk.metadata.embeddingProvider === provider))
+                continue;
+            const chunkSize = Number(document.metadata.chunkSize ?? (0, config_1.loadConfig)().defaultChunkSize);
+            const chunkOverlap = Number(document.metadata.chunkOverlap ?? (0, config_1.loadConfig)().defaultChunkOverlap);
+            const pieces = this.chunker.chunk(document.rawText, chunkSize, chunkOverlap);
+            const rebuilt = [];
+            for (const piece of pieces) {
+                const embedded = await this.embedder.embed(piece.text);
+                if (embedded.provider !== provider) {
+                    throw new Error(`Embedding provider changed during re-indexing (${provider} -> ${embedded.provider}).`);
+                }
+                rebuilt.push({
+                    id: pieces.length === 1 ? document.id : `${document.id}#c${piece.index}`,
+                    documentId: document.id,
+                    chunkIndex: piece.index,
+                    text: piece.text,
+                    charStart: piece.charStart,
+                    charEnd: piece.charEnd,
+                    embedding: embedded.vector,
+                    metadata: { ...piece, title: document.title, embeddingProvider: provider, injectionFlagged: document.injectionFlagged },
+                    createdAt: new Date().toISOString(),
+                });
+            }
+            await this.db.saveDocumentWithChunks(document, rebuilt);
+            updated++;
+        }
+        if (updated > 0)
+            this.notifyIndexChanged();
+        return updated;
+    }
     async listDocuments() {
         const [docs, chunks] = await Promise.all([this.db.listDocuments(), this.db.listChunks()]);
         const counts = new Map();
-        for (const c of chunks)
+        for (const c of chunks) {
             counts.set(c.documentId, (counts.get(c.documentId) ?? 0) + 1);
-        return docs.map(d => ({
+        }
+        return docs.map((d) => ({
             ...this.stripRawText(d),
             preview: d.rawText.slice(0, 220),
             chunkCount: counts.get(d.id) ?? 0,
@@ -190,18 +238,26 @@ let IngestionService = class IngestionService {
     }
     async getDocument(id) {
         const doc = await this.db.getDocument(id);
-        if (!doc)
+        if (!doc) {
             throw new common_1.NotFoundException(`Document "${id}" not found.`);
+        }
         const chunks = (await this.db.listChunks())
-            .filter(c => c.documentId === id)
+            .filter((c) => c.documentId === id)
             .sort((a, b) => a.chunkIndex - b.chunkIndex)
-            .map(c => ({ id: c.id, chunkIndex: c.chunkIndex, text: c.text, charStart: c.charStart, charEnd: c.charEnd }));
+            .map((c) => ({
+            id: c.id,
+            chunkIndex: c.chunkIndex,
+            text: c.text,
+            charStart: c.charStart,
+            charEnd: c.charEnd,
+        }));
         return { ...doc, chunks };
     }
     async deleteDocument(id) {
         const deleted = await this.db.deleteDocument(id);
-        if (!deleted)
+        if (!deleted) {
             throw new common_1.NotFoundException(`Document "${id}" not found.`);
+        }
         this.notifyIndexChanged();
         return { deleted: true, id };
     }
@@ -225,3 +281,4 @@ exports.IngestionService = IngestionService = __decorate([
         pdf_parser_service_1.PdfParserService,
         embedding_service_1.EmbeddingService])
 ], IngestionService);
+//# sourceMappingURL=ingestion.service.js.map

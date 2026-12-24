@@ -1,5 +1,6 @@
 import type { Answerability } from '@rag-eval/contracts';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { LlmService } from '../llm/llm.service';
 import { ChunkRecord, DatabaseService } from '../database/database.service';
 import { IngestionService } from '../ingestion/ingestion.service';
 import { RETRIEVAL_METHODS, RetrievalMethod } from './dto/ask.dto';
@@ -16,8 +17,8 @@ export interface SearchHit {
 }
 
 export interface AnswerabilityDecision extends Answerability {
-  reasonCode: 'empty_query' | 'no_corpus' | 'low_word_coverage' | 'low_trigram_similarity' | 'accepted';
-  signals: { wordCoverage: number; trigramScore: number; bm25Score: number; topDocumentAgreement: boolean };
+  reasonCode: 'empty_query' | 'no_corpus' | 'low_word_coverage' | 'low_trigram_similarity' | 'model_accepted' | 'model_refused' | 'model_check_unavailable' | 'model_check_failed' | 'accepted';
+  signals: { wordCoverage: number; trigramScore: number; bm25Score: number; embeddingSimilarity: number; rerankerScore: number; topDocumentAgreement: boolean };
   gateVersion: string;
 }
 
@@ -66,9 +67,12 @@ export class RetrievalService {
   private gramDocFreq = new Map<string, number>();
   private avgLen = 1;
   private dirty = true;
-  private gateThresholds: { wordCoverage: number; trigram: number } = {
+  private modelCheckCount = 0;
+  private modelCheckLatencyMs = 0;
+  private modelCheckCostUsd = 0;
+  private gateThresholds: { wordCoverage: number; embedding: number } = {
     wordCoverage: RETRIEVAL_THRESHOLDS.answerabilityWordCoverage,
-    trigram: RETRIEVAL_THRESHOLDS.answerabilityTrigram,
+    embedding: RETRIEVAL_THRESHOLDS.answerabilityEmbedding,
   };
 
   constructor(
@@ -76,13 +80,14 @@ export class RetrievalService {
     private readonly embedder: EmbeddingService,
     private readonly reranker: RerankerService,
     ingestion: IngestionService,
+    @Optional() private readonly llm?: LlmService,
   ) {
     ingestion.onIndexChanged(() => {
       this.dirty = true;
     });
   }
 
-  setAnswerabilityThresholds(thresholds: { wordCoverage: number; trigram: number }): void {
+  setAnswerabilityThresholds(thresholds: { wordCoverage: number; embedding: number }): void {
     this.gateThresholds = { ...thresholds };
   }
 
@@ -98,6 +103,7 @@ export class RetrievalService {
       storageMode: this.db.getMode(),
       thresholds: DEFAULT_THRESHOLDS,
       configVersion: RETRIEVAL_CONFIG_VERSION,
+      answerabilityModelChecks: { count: this.modelCheckCount, addedLatencyMs: +this.modelCheckLatencyMs.toFixed(2), costUsd: +this.modelCheckCostUsd.toFixed(6) },
     };
   }
 
@@ -170,7 +176,7 @@ export class RetrievalService {
         method,
         answerable: false,
         reasonCode: !q ? 'empty_query' : this.entries.length === 0 ? 'no_corpus' : 'empty_query',
-        signals: { wordCoverage: 0, trigramScore: 0, bm25Score: 0, topDocumentAgreement: false },
+        signals: { wordCoverage: 0, trigramScore: 0, bm25Score: 0, embeddingSimilarity: 0, rerankerScore: 0, topDocumentAgreement: false },
         gateVersion: RETRIEVAL_CONFIG_VERSION,
         reason: !q ? 'The question is empty.' : this.entries.length === 0 ? 'The knowledge base has no indexed chunks.' : 'The question contains no searchable terms.',
         hits: [],
@@ -231,7 +237,11 @@ export class RetrievalService {
       }
 
       const channels = [bList, tList, denseList].filter((list) => list.length > 0);
-      hits = channels.length > 0 ? this.rrfFuse(channels, k) : [];
+      const candidates = channels.length > 0 ? this.rrfFuse(channels, 5) : [];
+      const reranked = await this.reranker.rerank(q, candidates.map((hit) => ({ ...hit })), 5);
+      costUsd += reranked.costUsd;
+      provider = `${provider}+${reranked.provider}`;
+      hits = reranked.hits.map((hit) => ({ ...hit, title: hit.title ?? hit.documentId, score: +hit.score.toFixed(6) }));
     } else if (method === 'embedding') {
       const emb = await this.embedder.embed(q);
       costUsd = emb.costUsd;
@@ -296,7 +306,8 @@ export class RetrievalService {
         }));
     }
 
-    const decision = this.evaluateAnswerability(q);
+    const decision = await this.evaluateAnswerability(q, hits, method);
+    costUsd += decision.costUsd ?? 0;
     const answerable = decision.answerable && hits.length > 0;
     return {
       method,
@@ -325,52 +336,61 @@ export class RetrievalService {
    * whether the best indexed evidence is sufficiently related to the question.
    * Thresholds are intentionally centralized in retrieval.config.ts.
    */
-  private evaluateAnswerability(query: string): AnswerabilityDecision {
+  private async evaluateAnswerability(query: string, candidates: SearchHit[], method: RetrievalMethod): Promise<AnswerabilityDecision & { costUsd?: number }> {
     const terms = [...new Set(tokenize(query))];
-    const emptySignals = { wordCoverage: 0, trigramScore: 0, bm25Score: 0, topDocumentAgreement: false };
-    if (terms.length === 0) {
-      return { answerable: false, reason: 'The question contains no searchable terms.', reasonCode: 'empty_query', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
-    }
-    if (this.entries.length === 0) {
-      return { answerable: false, reason: 'The knowledge base has no indexed chunks.', reasonCode: 'no_corpus', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
-    }
+    const emptySignals = { wordCoverage: 0, trigramScore: 0, bm25Score: 0, embeddingSimilarity: 0, rerankerScore: 0, topDocumentAgreement: false };
+    if (terms.length === 0) return { answerable: false, reason: 'The question contains no searchable terms.', reasonCode: 'empty_query', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
+    if (this.entries.length === 0) return { answerable: false, reason: 'The knowledge base has no indexed chunks.', reasonCode: 'no_corpus', signals: emptySignals, gateVersion: RETRIEVAL_CONFIG_VERSION };
 
+    const [embedding] = await Promise.all([this.embedder.embed(query)]);
     const bm25 = this.bm25Scores(query);
     const trigram = this.trigramScores(query);
+    const candidateIds = new Set(candidates.map((hit) => hit.id));
     let bestIndex = 0;
-    for (let i = 1; i < this.entries.length; i++) {
-      if (trigram[i] > trigram[bestIndex]) bestIndex = i;
+    let bestCombined = -1;
+    let embeddingSimilarity = 0;
+    let rerankerScore = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      const dense = embedding.provider === 'openai' && entry.chunk.metadata.embeddingProvider === embedding.provider ? cosineSimilarity(embedding.vector, entry.localVec) : 0;
+      const hit = candidates.find((candidate) => candidate.id === entry.chunk.id);
+      const rerank = method === 'hybrid' || method === 'reranked' ? (hit?.score ?? 0) : 0;
+      const combined = Math.max(dense, rerank, trigram[i], bm25[i] / (bm25[i] + 1));
+      if (combined > bestCombined) { bestCombined = combined; bestIndex = i; embeddingSimilarity = dense; rerankerScore = rerank; }
     }
     const bestText = `${this.entries[bestIndex].title} ${this.entries[bestIndex].chunk.text}`;
     const corpusTerms = tokenize(bestText);
     const rareTerms = terms.filter((term) => term.length >= 4);
     const coverageTerms = rareTerms.length > 0 ? rareTerms : terms;
-    const matched = coverageTerms.filter((term) =>
-      corpusTerms.some((candidate) => candidate === term || (term.length >= 5 && this.editDistanceAtMostOne(term, candidate))),
-    ).length;
+    const matched = coverageTerms.filter((term) => corpusTerms.some((candidate) => candidate === term || (term.length >= 5 && this.editDistanceAtMostOne(term, candidate)))).length;
     const wordCoverage = matched / Math.max(1, coverageTerms.length);
     const signals = {
       wordCoverage: +wordCoverage.toFixed(3),
       trigramScore: +trigram[bestIndex].toFixed(3),
       bm25Score: +bm25[bestIndex].toFixed(3),
-      topDocumentAgreement: false,
+      embeddingSimilarity: +embeddingSimilarity.toFixed(3),
+      rerankerScore: +rerankerScore.toFixed(3),
+      topDocumentAgreement: candidateIds.has(this.entries[bestIndex].chunk.id),
     };
+    const lexicalStrong = wordCoverage >= this.gateThresholds.wordCoverage;
+    const semanticStrong = embeddingSimilarity >= this.gateThresholds.embedding;
+    if (lexicalStrong || semanticStrong) {
+      return { answerable: true, reason: lexicalStrong ? 'Strong lexical evidence supports the question.' : 'Strong embedding similarity supports the question.', reasonCode: 'accepted', signals, gateVersion: RETRIEVAL_CONFIG_VERSION, costUsd: embedding.costUsd };
+    }
 
-    const enoughWords = wordCoverage >= this.gateThresholds.wordCoverage;
-    const enoughTrigrams = trigram[bestIndex] >= this.gateThresholds.trigram;
-    const answerable = enoughWords && enoughTrigrams;
-    const reasonCode = answerable ? 'accepted' : !enoughWords ? 'low_word_coverage' : 'low_trigram_similarity';
-    return {
-      answerable,
-      reasonCode,
-      reason: answerable
-        ? 'The top evidence passed the word-coverage and trigram answerability checks.'
-        : reasonCode === 'low_word_coverage'
-          ? 'Too few of the question’s key terms appear in the strongest candidate.'
-          : 'The strongest candidate is not sufficiently similar to the question.',
-      signals,
-      gateVersion: RETRIEVAL_CONFIG_VERSION,
-    };
+    const allWeak = wordCoverage < this.gateThresholds.wordCoverage * 0.5 && embeddingSimilarity < this.gateThresholds.embedding * 0.5 && signals.trigramScore < 0.05 && rerankerScore < 0.25 && signals.bm25Score < 0.5;
+    if (allWeak) {
+      return { answerable: false, reason: 'All lexical, semantic and reranker evidence signals are weak.', reasonCode: 'low_word_coverage', signals, gateVersion: RETRIEVAL_CONFIG_VERSION, costUsd: embedding.costUsd };
+    }
+
+    if (!this.llm) {
+      return { answerable: false, reason: 'Borderline evidence could not be adjudicated because the model service is unavailable.', reasonCode: 'model_check_unavailable', signals, gateVersion: RETRIEVAL_CONFIG_VERSION, costUsd: embedding.costUsd };
+    }
+    this.modelCheckCount++;
+    const adjudication = await this.llm.adjudicateAnswerability(query, candidates.slice(0, 5).map((hit) => ({ id: hit.id, documentId: hit.documentId, text: hit.text, score: hit.score })));
+    this.modelCheckLatencyMs += adjudication.latencyMs;
+    this.modelCheckCostUsd += adjudication.costUsd;
+    return { answerable: adjudication.answerable, reason: adjudication.reason, reasonCode: adjudication.reasonCode as AnswerabilityDecision['reasonCode'], signals, gateVersion: RETRIEVAL_CONFIG_VERSION, costUsd: embedding.costUsd + adjudication.costUsd };
   }
 
   private editDistanceAtMostOne(a: string, b: string): boolean {

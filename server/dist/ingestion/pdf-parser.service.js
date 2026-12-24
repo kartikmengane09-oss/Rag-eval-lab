@@ -58,6 +58,7 @@ let PdfParserService = class PdfParserService {
         if (isPdf) {
             try {
                 // pdf-parse v1 exports a function; handle CJS/ESM interop cleanly.
+                // eslint-disable-next-line @typescript-eslint/no-var-requires
                 const pdfParseModule = require('pdf-parse');
                 const parser = typeof pdfParseModule === 'function' ? pdfParseModule : pdfParseModule.default;
                 if (typeof parser !== 'function') {
@@ -91,3 +92,4 @@ exports.PdfParserService = PdfParserService;
 exports.PdfParserService = PdfParserService = __decorate([
     (0, common_1.Injectable)()
 ], PdfParserService);
+//# sourceMappingURL=pdf-parser.service.js.map

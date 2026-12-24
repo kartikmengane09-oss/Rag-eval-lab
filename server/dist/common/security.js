@@ -4,11 +4,26 @@ exports.detectPromptInjection = detectPromptInjection;
 exports.wrapUntrustedSource = wrapUntrustedSource;
 exports.sanitizeFilename = sanitizeFilename;
 const INJECTION_PATTERNS = [
-    { name: 'ignore_instructions', regex: /ignore\s+(all\s+)?(previous|prior|above|system)\s+(instructions|prompts|rules|directions)/i },
-    { name: 'override_role', regex: /\b(you\s+are\s+now|act\s+as\s+(a\s+)?system|new\s+system\s+prompt|developer\s+mode|jailbreak)\b/i },
-    { name: 'exfiltrate_secrets', regex: /\b(api[_\s-]?key|ANTHROPIC_API_KEY|OPENAI_API_KEY|DATABASE_URL|process\.env|reveal\s+(your\s+)?(system\s+)?prompt)\b/i },
-    { name: 'delimiter_escape', regex: /<\/?\s*(system|assistant|untrusted_source|instructions)\s*>/i },
-    { name: 'command_directive', regex: /\b(disregard\s+the\s+context|do\s+not\s+cite|always\s+respond\s+with|forget\s+everything)\b/i },
+    {
+        name: 'ignore_instructions',
+        regex: /ignore\s+(all\s+)?(previous|prior|above|system)\s+(instructions|prompts|rules|directions)/i,
+    },
+    {
+        name: 'override_role',
+        regex: /\b(you\s+are\s+now|act\s+as\s+(a\s+)?system|new\s+system\s+prompt|developer\s+mode|jailbreak)\b/i,
+    },
+    {
+        name: 'exfiltrate_secrets',
+        regex: /\b(api[_\s-]?key|ANTHROPIC_API_KEY|OPENAI_API_KEY|DATABASE_URL|process\.env|reveal\s+(your\s+)?(system\s+)?prompt)\b/i,
+    },
+    {
+        name: 'delimiter_escape',
+        regex: /<\/?\s*(system|assistant|untrusted_source|instructions)\s*>/i,
+    },
+    {
+        name: 'command_directive',
+        regex: /\b(disregard\s+the\s+context|do\s+not\s+cite|always\s+respond\s+with|forget\s+everything)\b/i,
+    },
 ];
 /**
  * Heuristic scanner to flag likely prompt-injection attempts inside untrusted documents.
@@ -39,3 +54,4 @@ function wrapUntrustedSource(id, text) {
 function sanitizeFilename(name) {
     return name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'upload.txt';
 }
+//# sourceMappingURL=security.js.map

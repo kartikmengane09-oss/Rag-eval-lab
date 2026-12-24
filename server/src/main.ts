@@ -9,6 +9,8 @@ import { AllExceptionsFilter } from './common/http-exception.filter';
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
   const app = await NestFactory.create(AppModule);
+  // Honor the single reverse proxy in the supplied Compose deployment for per-client limits.
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
 
   app.enableCors({ origin: config.corsOrigin.split(',').map((origin) => origin.trim()) });
   app.useGlobalFilters(new AllExceptionsFilter());

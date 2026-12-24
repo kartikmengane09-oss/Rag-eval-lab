@@ -10,14 +10,16 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RerankerService = void 0;
 const common_1 = require("@nestjs/common");
 const config_1 = require("../common/config");
+const spend_budget_1 = require("../common/spend-budget");
 const STOP = new Set('a an the is are was were of to in on by with and or do does did i how my it its after before for from at as that this be have has can will what why when where'.split(' '));
 function tokenizeForRerank(s) {
-    return (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(t => !STOP.has(t));
+    return (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((t) => !STOP.has(t));
 }
 function bigramSet(tokens) {
     const s = new Set();
-    for (let i = 0; i < tokens.length - 1; i++)
+    for (let i = 0; i < tokens.length - 1; i++) {
         s.add(`${tokens[i]}_${tokens[i + 1]}`);
+    }
     return s;
 }
 let RerankerService = RerankerService_1 = class RerankerService {
@@ -27,7 +29,11 @@ let RerankerService = RerankerService_1 = class RerankerService {
         if (cfg.cohereApiKey) {
             return { provider: 'cohere', model: 'rerank-english-v3.0', isExternal: true };
         }
-        return { provider: 'heuristic', model: 'lexical-coverage-proximity', isExternal: false };
+        return {
+            provider: 'heuristic',
+            model: 'lexical-coverage-proximity',
+            isExternal: false,
+        };
     }
     async rerank(query, candidates, k = 3) {
         if (candidates.length === 0) {
@@ -35,6 +41,7 @@ let RerankerService = RerankerService_1 = class RerankerService {
         }
         const cfg = (0, config_1.loadConfig)();
         if (cfg.cohereApiKey) {
+            (0, spend_budget_1.assertSpendBudget)(cfg.maxDailySpendUsd);
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), cfg.llmTimeoutMs);
             try {
@@ -47,16 +54,17 @@ let RerankerService = RerankerService_1 = class RerankerService {
                     body: JSON.stringify({
                         model: 'rerank-english-v3.0',
                         query,
-                        documents: candidates.map(c => c.text),
+                        documents: candidates.map((c) => c.text),
                         top_n: Math.min(k, candidates.length),
                     }),
                     signal: controller.signal,
                 });
                 if (!res.ok)
                     throw new Error(`Cohere rerank HTTP ${res.status}`);
-                const data = await res.json();
-                if (!Array.isArray(data?.results))
+                const data = (await res.json());
+                if (!Array.isArray(data?.results)) {
                     throw new Error('Malformed Cohere rerank response');
+                }
                 const hits = data.results
                     .map((r) => {
                     const c = candidates[r.index];
@@ -64,9 +72,10 @@ let RerankerService = RerankerService_1 = class RerankerService {
                         return null;
                     return { ...c, score: Number(r.relevance_score ?? 0) };
                 })
-                    .filter(Boolean)
+                    .filter((x) => x !== null)
                     .slice(0, k);
                 // Cohere Rerank pricing estimate: ~$0.002 per search
+                (0, spend_budget_1.recordSpend)(0.002);
                 return { hits, provider: 'cohere', costUsd: 0.002 };
             }
             catch (err) {
@@ -96,8 +105,8 @@ let RerankerService = RerankerService_1 = class RerankerService {
         if (qTokens.length === 0)
             return [];
         const qBigrams = bigramSet(tokenizeForRerank(query));
-        const maxBase = Math.max(...candidates.map(c => c.score), 1e-6);
-        const scored = candidates.map(c => {
+        const maxBase = Math.max(...candidates.map((c) => c.score), 1e-6);
+        const scored = candidates.map((c) => {
             const docTokens = tokenizeForRerank(`${c.title ?? ''} ${c.text}`);
             const docSet = new Set(docTokens);
             const docBigrams = bigramSet(docTokens);
@@ -107,7 +116,8 @@ let RerankerService = RerankerService_1 = class RerankerService {
                 if (docSet.has(qt)) {
                     exactHits++;
                 }
-                else if (qt.length >= 4 && docTokens.some(dt => dt.startsWith(qt.slice(0, 4)) || qt.startsWith(dt.slice(0, 4)))) {
+                else if (qt.length >= 4 &&
+                    docTokens.some((dt) => dt.startsWith(qt.slice(0, 4)) || qt.startsWith(dt.slice(0, 4)))) {
                     prefixHits++;
                 }
             }
@@ -120,16 +130,16 @@ let RerankerService = RerankerService_1 = class RerankerService {
             }
             const phraseBonus = qBigrams.size > 0 ? bigramHits / qBigrams.size : 0;
             const titleLower = (c.title ?? '').toLowerCase();
-            const titleHits = qTokens.filter(t => titleLower.includes(t)).length;
+            const titleHits = qTokens.filter((t) => titleLower.includes(t)).length;
             const titleBonus = titleHits / qTokens.length;
             const normBase = c.score / maxBase;
             const lexicalEvidence = exactHits + prefixHits + bigramHits;
             const finalScore = lexicalEvidence === 0
-                ? 0.20 * normBase
+                ? 0.2 * normBase
                 : 0.45 * normBase +
-                    0.30 * coverage +
-                    0.10 * prefixCoverage +
-                    0.10 * phraseBonus +
+                    0.3 * coverage +
+                    0.1 * prefixCoverage +
+                    0.1 * phraseBonus +
                     0.05 * titleBonus;
             return { ...c, score: +finalScore.toFixed(6) };
         });
@@ -142,3 +152,4 @@ exports.RerankerService = RerankerService;
 exports.RerankerService = RerankerService = RerankerService_1 = __decorate([
     (0, common_1.Injectable)()
 ], RerankerService);
+//# sourceMappingURL=reranker.service.js.map

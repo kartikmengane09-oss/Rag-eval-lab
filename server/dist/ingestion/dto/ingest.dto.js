@@ -9,9 +9,9 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UploadTextDto = exports.ChunkOptionsDto = void 0;
-const class_validator_1 = require("class-validator");
+exports.UploadFileOptionsDto = exports.UploadTextDto = exports.ChunkOptionsDto = void 0;
 const class_transformer_1 = require("class-transformer");
+const class_validator_1 = require("class-validator");
 class ChunkOptionsDto {
     chunkSize;
     chunkOverlap;
@@ -64,3 +64,14 @@ __decorate([
     (0, class_validator_1.MaxLength)(500000),
     __metadata("design:type", String)
 ], UploadTextDto.prototype, "content", void 0);
+class UploadFileOptionsDto extends ChunkOptionsDto {
+    title;
+}
+exports.UploadFileOptionsDto = UploadFileOptionsDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.MaxLength)(200),
+    __metadata("design:type", String)
+], UploadFileOptionsDto.prototype, "title", void 0);
+//# sourceMappingURL=ingest.dto.js.map

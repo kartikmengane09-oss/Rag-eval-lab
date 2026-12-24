@@ -19,6 +19,7 @@ const multer_1 = require("multer");
 const config_1 = require("../common/config");
 const ingest_dto_1 = require("./dto/ingest.dto");
 const ingestion_service_1 = require("./ingestion.service");
+const admin_key_guard_1 = require("../common/admin-key.guard");
 let IngestionController = class IngestionController {
     ingestion;
     constructor(ingestion) {
@@ -73,6 +74,7 @@ __decorate([
 ], IngestionController.prototype, "getOne", null);
 __decorate([
     (0, common_1.Post)(),
+    (0, common_1.UseGuards)(admin_key_guard_1.AdminKeyGuard),
     __param(0, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [ingest_dto_1.UploadTextDto]),
@@ -80,6 +82,7 @@ __decorate([
 ], IngestionController.prototype, "uploadJson", null);
 __decorate([
     (0, common_1.Post)('upload'),
+    (0, common_1.UseGuards)(admin_key_guard_1.AdminKeyGuard),
     (0, common_1.UseInterceptors)((0, platform_express_1.FileInterceptor)('file', {
         storage: (0, multer_1.memoryStorage)(),
         limits: { fileSize: (0, config_1.loadConfig)().maxUploadBytes },
@@ -87,11 +90,12 @@ __decorate([
     __param(0, (0, common_1.UploadedFile)()),
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:paramtypes", [Object, ingest_dto_1.UploadFileOptionsDto]),
     __metadata("design:returntype", void 0)
 ], IngestionController.prototype, "uploadFile", null);
 __decorate([
     (0, common_1.Delete)(':id'),
+    (0, common_1.UseGuards)(admin_key_guard_1.AdminKeyGuard),
     __param(0, (0, common_1.Param)('id')),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [String]),
@@ -101,3 +105,4 @@ exports.IngestionController = IngestionController = __decorate([
     (0, common_1.Controller)('api/documents'),
     __metadata("design:paramtypes", [ingestion_service_1.IngestionService])
 ], IngestionController);
+//# sourceMappingURL=ingestion.controller.js.map

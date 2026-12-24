@@ -19,3 +19,4 @@ exports.DatabaseModule = DatabaseModule = __decorate([
         exports: [database_service_1.DatabaseService],
     })
 ], DatabaseModule);
+//# sourceMappingURL=database.module.js.map

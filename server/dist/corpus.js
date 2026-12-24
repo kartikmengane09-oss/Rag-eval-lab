@@ -155,3 +155,4 @@ exports.SEED_CORPUS = [
         text: 'Control AI inference cost by caching embeddings and frequent answers, routing simple queries to smaller models, capping max_tokens, and measuring actual tokens per query across your evaluation split.',
     },
 ];
+//# sourceMappingURL=corpus.js.map

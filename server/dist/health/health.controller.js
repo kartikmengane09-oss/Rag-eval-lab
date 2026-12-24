@@ -55,3 +55,4 @@ exports.HealthController = HealthController = __decorate([
         embedding_service_1.EmbeddingService,
         reranker_service_1.RerankerService])
 ], HealthController);
+//# sourceMappingURL=health.controller.js.map
